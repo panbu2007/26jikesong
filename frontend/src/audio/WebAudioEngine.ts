@@ -332,9 +332,9 @@ export class WebAudioEngine {
       this.retire(this.active?.voice, 0.25);
       this.active = undefined;
     }
-    const muted = state.oled_state.privacy_lock || state.current_profile === "SILENCE";
+    const muted = !state.playing || state.current_profile === "SILENCE";
     this.setAmbient(muted ? null : state.ambient_layer ?? (state.rain_enabled ? "rain" : null), library);
-    this.monitorConversation(state.study_quiet_ducking && state.playing && !muted);
+    this.monitorConversation(state.study_quiet_ducking && !muted);
   }
 
   private mixMusic(ceiling = 1, duration = 0.2) {

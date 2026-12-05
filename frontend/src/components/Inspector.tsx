@@ -103,7 +103,6 @@ interface ControlProps {
 }
 
 export function TaffyControls({ state, inject, online }: ControlProps) {
-  const locked = state.oled_state.privacy_lock;
   return (
     <section className="panel">
       <header className="panel-head"><h2><Monitor />OLED 塔菲模式</h2></header>
@@ -114,8 +113,8 @@ export function TaffyControls({ state, inject, online }: ControlProps) {
           <button aria-pressed={state.taffy_companion_mode}
             onClick={() => inject({ taffy_companion_mode: true })}>常驻陪伴</button>
         </div>
-        <fieldset className="taffy-previews" disabled={locked}>
-          <legend>{locked ? "隐私锁定 · 嘘" : "表情预览"}</legend>
+        <fieldset className="taffy-previews">
+          <legend>表情预览</legend>
           <div className="taffy-grid">
             {Array.from(taffyClips, ([name, clip]) => (
               <button key={name} aria-pressed={state.oled_state.taffy === name}

@@ -220,7 +220,9 @@ def test_explicit_preemption_and_immediate_silence(rig, mode):
     say(machine, "看书时保持安静")
     assert not machine.state.working_memory.active and machine.state.current_profile == "SILENCE"
     assert not machine.state.playing and machine.state.next_track_profile is None
-    assert machine.state.oled_state.privacy_lock and commands(messages, "PAUSE_MUTE")
+    oled = machine.state.oled_state
+    assert not oled.privacy_lock and (oled.oled_cue, oled.taffy) == ("SHUSH_LOCK", "shush")
+    assert commands(messages, "PAUSE_MUTE")[-1]["profile"] == "SILENCE"
 
 
 def test_encoder_turn_accumulation_cooldown_and_feedback_attribution(rig, monkeypatch):

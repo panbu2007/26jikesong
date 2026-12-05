@@ -1,4 +1,4 @@
-"""Event-loop side of the camera: privacy, local reflexes, MJPEG and sparse remote jobs."""
+"""Event-loop side of the camera: local reflexes, MJPEG and sparse remote jobs."""
 import asyncio
 from dataclasses import dataclass
 from time import perf_counter
@@ -36,14 +36,13 @@ class VisionController:
         self.last_snapshot = float("-inf")
         self.scene_job: asyncio.Task | None = None
         self.names: set[asyncio.Task] = set()
-        self.pending_name: tuple[str, bytes] | None = None
         self.training_revision = 0
         self.pending_scene = False
         self.state.vlm_status = "idle" if self.remote.enabled else "no_key"
 
     @property
     def live(self):
-        return self.state.camera_active and not self.state.oled_state.privacy_lock
+        return self.state.camera_active
 
     def notify_stream(self):
         self.changed.set()
@@ -68,32 +67,27 @@ class VisionController:
             self.machine.candidate(None)
         self.pending_scene = False
 
-    def clear_training(self, *, keep_pending_name: bool = False):
+    def clear_training(self):
         self.training_revision += 1
         self.reflex.clear()
         self.state.hand_stability = self.state.reflex_match_score = 0
-        if not keep_pending_name:
-            self.pending_name = None
         for task in self.names:
             task.cancel()
 
     def configure(self, enabled: bool):
-        if enabled and self.state.oled_state.privacy_lock:
-            return
         if self.state.camera_requested != enabled:
             self.state.camera_requested = enabled
             self.refresh()
 
     def refresh(self):
-        locked = self.state.oled_state.privacy_lock
-        self.camera.enable(self.state.camera_requested and not locked)
+        self.camera.enable(self.state.camera_requested)
         self.latest = self.preview = None
         self.state.camera_active = False
-        self.state.camera_status = "locked" if locked else ("opening" if self.camera.enabled else "off")
+        self.state.camera_status = "opening" if self.camera.enabled else "off"
         self.reset_scene()
-        self.clear_training(keep_pending_name=self.camera.enabled)
+        self.clear_training()
         self.motion = SceneMotion()
-        self.state.vlm_status = "locked" if locked else ("idle" if self.remote.enabled else "no_key")
+        self.state.vlm_status = "idle" if self.remote.enabled else "no_key"
         self.state.yaw_ratio = self.state.pitch_ratio = None
         if self.state.gaze_active:
             self.machine.gaze(False, show_cue=False)
@@ -109,7 +103,7 @@ class VisionController:
         self.machine.snapshot()
 
     def frame(self, generation: int, sample: VisionSample):
-        if generation != self.camera.generation or not self.camera.enabled or self.state.oled_state.privacy_lock:
+        if generation != self.camera.generation or not self.camera.enabled:
             return
         state = self.state
         first = self.latest is None
@@ -131,20 +125,15 @@ class VisionController:
             else:
                 self.machine.skip()
             self.machine.log("FAST_BRAIN", f"无声手势 · {hit.label} → {hit.action}")
-        if self.live:
-            if sample.preview:
-                self.preview, self.preview_seq = sample.preview, sample.seq
-                self.notify_stream()
-            motion = self.motion.update(sample.frame, sample.face, sample.hand)
-            if motion == "moving":
-                self.reset_scene()
-                state.vlm_status = "idle" if self.remote.enabled else "no_key"
-            elif motion == "settled":
-                self.request_scene("姿态稳定")
-            if self.pending_name:
-                item_id, image = self.pending_name
-                self.pending_name = None
-                self.name_gesture(item_id, image)
+        if sample.preview:
+            self.preview, self.preview_seq = sample.preview, sample.seq
+            self.notify_stream()
+        motion = self.motion.update(sample.frame, sample.face, sample.hand)
+        if motion == "moving":
+            self.reset_scene()
+            state.vlm_status = "idle" if self.remote.enabled else "no_key"
+        elif motion == "settled":
+            self.request_scene("姿态稳定")
         if first or hit or gaze_changed or sample.time - self.last_snapshot >= 0.12:
             self.last_snapshot = sample.time
             self.machine.snapshot()
@@ -202,18 +191,12 @@ class VisionController:
         self.machine.memory.store_reflex(item, previous)
         self.machine.sync_memory()
         self.machine.save_prefs()
-        if action == "NEXT_TRACK":
-            self.reflex.last_fire = perf_counter()
+        self.reflex.last_fire = perf_counter()
         self.machine.log("FAST_BRAIN", f"伴随手势习得成功 · {item.label} → {action}")
         return item
 
     def name_gesture(self, item_id: str, crop: bytes):
-        if not self.remote.enabled or not self.state.camera_requested:
-            return
-        if not self.live:
-            # A spoken pause locks immediately. Only this pre-lock crop can be named
-            # after explicit playback resumes; camera-off and reset discard it.
-            self.pending_name = item_id, crop
+        if not self.remote.enabled or not self.live:
             return
         generation = self.camera.generation
 

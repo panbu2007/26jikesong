@@ -33,7 +33,6 @@ export default function VoiceInput({ online, state, engine, submit }: Props) {
   const [phase, setPhase] = useState<"idle" | "listening" | "sending">("idle");
   const [auto, setAuto] = useState(false);
   const [arming, setArming] = useState(false);
-  const locked = state.oled_state.privacy_lock;
   const gaze = state.gaze_active;
   const press = state.encoder_press_revision ?? 0;
   const previous = useRef({ eligible: false, gaze, press });
@@ -87,7 +86,7 @@ export default function VoiceInput({ online, state, engine, submit }: Props) {
   }
 
   async function start(source: Source) {
-    if (!online || current.current || (source !== "manual" && locked)) return;
+    if (!online || current.current) return;
     const capture: Capture = { controller: new AbortController(), source, ended: false, heard: false };
     current.current = capture;
     const { signal } = capture.controller;
@@ -197,11 +196,11 @@ export default function VoiceInput({ online, state, engine, submit }: Props) {
   }
 
   useEffect(() => {
-    const eligible = auto && online && !locked;
+    const eligible = auto && online;
     const prev = previous.current;
     previous.current = { eligible, gaze, press };
     const capture = current.current;
-    if (locked || !online) grant.current?.abort();
+    if (!online) grant.current?.abort();
     if (capture && (!online || (capture.source !== "manual" && !eligible && !capture.sent))) {
       finish(capture, "自动拾音已停止");
     } else if (eligible && capture && capture.source !== "manual" && prev.gaze && !gaze) {
@@ -210,7 +209,7 @@ export default function VoiceInput({ online, state, engine, submit }: Props) {
       if (prev.eligible && press > prev.press) void start("encoder");
       else if (gaze && (!prev.eligible || !prev.gaze)) void start("gaze");
     }
-  }, [auto, online, locked, gaze, press]);
+  }, [auto, online, gaze, press]);
 
   useEffect(() => () => {
     grant.current?.abort();
@@ -247,7 +246,7 @@ export default function VoiceInput({ online, state, engine, submit }: Props) {
       <button aria-label="发送指令" disabled={!text.trim() || !online}><Send size={14} /></button>
     </form>
     <label className="gaze-input">
-      <input type="checkbox" checked={auto} disabled={!online || arming || (locked && !auto)}
+      <input type="checkbox" checked={auto} disabled={!online || arming}
         onChange={() => void toggleAuto()} />注视自动拾音（Gaze-to-Talk）
     </label>
     {status && <p className="voice-status" role="status">{status}</p>}

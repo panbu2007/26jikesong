@@ -127,7 +127,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         vision = app.state.machine.vision
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         if not vision.live:
-            return Response(status_code=423 if vision.state.oled_state.privacy_lock else 204, headers=headers)
+            return Response(status_code=204, headers=headers)
         return StreamingResponse(vision.mjpeg(vision.camera.generation),
                                  media_type="multipart/x-mixed-replace; boundary=frame", headers=headers)
 

@@ -29,7 +29,7 @@ export const cues = {
   TUNE_HAPPY: "开心律动",
   AMBIENT_RAIN: "雨滴",
   SYNAPSE_WINK: "眨眼",
-  SHUSH_LOCK: "静音锁",
+  SHUSH_LOCK: "静音",
   FOCUS_TIMER: "专注钟",
   BOUNDARY_CONFUSED: "困惑",
 } as const;

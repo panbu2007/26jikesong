@@ -55,13 +55,12 @@ interface Props {
 
 const vlmStatus: Record<string, string> = {
   no_key: "未配置视觉 API", idle: "等待事件", analyzing: "识别中", ready: "已识别",
-  cooldown: "抽帧冷却中", waiting: "等待画面稳定", locked: "隐私锁定", unavailable: "识别暂不可用",
+  cooldown: "抽帧冷却中", waiting: "等待画面稳定", unavailable: "识别暂不可用",
   low_confidence: "置信度偏低 · 已忽略",
 };
 
 function CameraView({ state, online, send }: Props) {
-  const locked = state.oled_state.privacy_lock;
-  const stream = online && state.camera_active && !locked;
+  const stream = online && state.camera_active;
   const cameraLabel = state.camera_requested ? "关闭后端摄像头" : "打开后端摄像头";
   const stability = state.hand_stability ?? 0;
   const status = state.vlm_status ?? "no_key";
@@ -77,52 +76,49 @@ function CameraView({ state, online, send }: Props) {
           title={cameraLabel}
           aria-label={cameraLabel}
           aria-pressed={!!state.camera_requested}
-          disabled={!online || (locked && !state.camera_requested)}
+          disabled={!online}
           onClick={() => send({ type: "CAMERA_CONTROL", payload: { enabled: !state.camera_requested } })}
         >
           {state.camera_requested ? <CameraOff /> : <Camera />}
         </button>
       </header>
-      <div className={"camera-grid " + (locked ? "locked" : "")}>
+      <div className="camera-grid">
         {stream ? (
           <img src="/api/camera/stream" alt="实时面部朝向与手部骨骼叠加画面" />
         ) : (
-          !locked && (
-            <svg viewBox="0 0 240 148" aria-label="模拟手部骨架示意">
-              <g className={"hand " + (state.gaze_active ? "gazing" : "")} transform="translate(14,0)">
-                <polygon points="114,128 92,83 110,77 127,76 142,85" fill="#bfe7a4" opacity=".055" />
-                {fingers.map((chain, i) => (
-                  <polyline
-                    key={i}
-                    points={chain.map((n) => hand[n].join(",")).join(" ")}
-                    fill="none"
-                    stroke="#a7cfa3"
-                    strokeWidth="1.5"
-                  />
-                ))}
-                {hand.map(([x, y], i) => (
-                  <circle
-                    key={i}
-                    cx={x}
-                    cy={y}
-                    r={i % 4 === 0 ? 2.9 : 2.25}
-                    fill={i % 4 === 0 ? "#d0f29e" : "#75947e"}
-                  />
-                ))}
-              </g>
-            </svg>
-          )
+          <svg viewBox="0 0 240 148" aria-label="模拟手部骨架示意">
+            <g className={"hand " + (state.gaze_active ? "gazing" : "")} transform="translate(14,0)">
+              <polygon points="114,128 92,83 110,77 127,76 142,85" fill="#bfe7a4" opacity=".055" />
+              {fingers.map((chain, i) => (
+                <polyline
+                  key={i}
+                  points={chain.map((n) => hand[n].join(",")).join(" ")}
+                  fill="none"
+                  stroke="#a7cfa3"
+                  strokeWidth="1.5"
+                />
+              ))}
+              {hand.map(([x, y], i) => (
+                <circle
+                  key={i}
+                  cx={x}
+                  cy={y}
+                  r={i % 4 === 0 ? 2.9 : 2.25}
+                  fill={i % 4 === 0 ? "#d0f29e" : "#75947e"}
+                />
+              ))}
+            </g>
+          </svg>
         )}
         <span className="view-id">
           <Aperture size={11} />
-          {locked ? "CAM · 隐私锁" : stream ? "CAM · 实时骨骼" : "CAM · 骨架示意"}
+          {stream ? "CAM · 实时骨骼" : "CAM · 骨架示意"}
         </span>
         <span className="camera-corner c1" />
         <span className="camera-corner c2" />
         <span className="camera-corner c3" />
         <span className="camera-corner c4" />
-        {locked && <span className="cam-alert">隐私锁定</span>}
-        <span className="cam-label">{locked ? "" : stream ? "实时画面" : state.camera_status === "unavailable"
+        <span className="cam-label">{stream ? "实时画面" : state.camera_status === "unavailable"
           ? "摄像头不可用 · 仿真中" : state.camera_status === "opening" ? "正在打开摄像头…" : "模拟视窗"}</span>
       </div>
       <div className="vision-metrics">
@@ -163,7 +159,7 @@ export default function Perception({ state, online, send }: Props) {
         <div className="channel-foot">
           <span>
             <i className="dot green" />
-            {cues[state.oled_state.oled_cue]}
+            {(face === "ok" && state.oled_state.toast) || cues[state.oled_state.oled_cue]}
           </span>
           <b className="mono">{face && face !== "none" ? taffyClips.get(face)?.label : state.oled_state.mood}</b>
         </div>

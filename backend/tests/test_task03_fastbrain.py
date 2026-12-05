@@ -203,38 +203,43 @@ def rig_factory(tmp_path, camera_clock):
 def test_spoken_pause_learns_persists_and_10_frontal_frames_fire_locally(rig_factory):
     rig, msgs = rig_factory()
     machine = rig.machine
+    machine.play(True)
     rig.frames(15)
     assert machine.state.oled_state.oled_cue == "WAKE_GAZE" and machine.state.hand_stability == 1
-    duck = next(m["payload"] for m in msgs if m["type"] == "AUDIO_COMMAND")
+    duck = next(m["payload"] for m in msgs if m["payload"].get("command") == "SET_DUCKING")
     assert (duck["gain"], duck["duration_s"]) == (0.2, 0.25)
-    rig.frame(hand=False)
     asyncio.run(machine.utterance("嘘，先别放了"))
     item, = machine.state.reflexes
     assert item.action == "PAUSE_MUTE" and item.label == "食指贴唇·嘘" and len(item.pose_vector) == 66
     persisted = s.MemoryState.model_validate_json(machine.memory.path.read_bytes())
-    assert persisted.reflexes == [item] and machine.state.oled_state.one_shot_anim == "wink"
+    oled = machine.state.oled_state
+    assert persisted.reflexes == [item] and (oled.taffy, oled.toast) == ("ok", item.label)
     assert any("习得成功" in m["payload"].get("message", "") for m in msgs)
-    assert machine.state.oled_state.privacy_lock and machine.vision.latest is None
-    machine.play(True)
-    # Set up the camera's gaze debounce, then look down while keeping the hand at the lips.
-    rig.frames(4, hand=False)
+    assert not machine.state.playing and not oled.privacy_lock and machine.vision.live
+    rig.frames(16)  # Keeping the newly learned pose must not fire a second pause.
+    assert sum(m["payload"].get("command") == "PAUSE_MUTE" for m in msgs) == 1
     rig.face[1, 1] += 55
     rig.frames(18)
-    assert machine.state.playing and not machine.state.gaze_active
+    assert not machine.state.gaze_active
     assert any(m["payload"].get("command") == "SET_DUCKING" and m["payload"]["gain"] == 1 for m in msgs)
     rig.face[1, 1] -= 55
     rig.frames(4, hand=False)
+    assert machine.state.gaze_active and not machine.state.playing and oled.oled_cue == "WAKE_GAZE"
+    asyncio.run(machine.utterance("继续播放"))
+    assert machine.state.playing
+    rig.clock[0] += 3
     rig.frame()
     started = rig.clock[0]
     rig.frames(8)
     assert machine.state.playing and machine.state.reflex_match_score > 0.92
     rig.frame()
     assert rig.clock[0] - started == 9 / 32 < 0.300
-    assert machine.state.oled_state.oled_cue == "SHUSH_LOCK" and not machine.state.playing
-    assert machine.state.oled_state.privacy_lock and not machine.vision.live
+    assert (oled.oled_cue, oled.taffy) == ("SHUSH_LOCK", "shush") and not machine.state.playing
+    assert not oled.privacy_lock and machine.vision.live
+    assert sum(m["payload"].get("command") == "PAUSE_MUTE" for m in msgs) == 2
     machine.on_serial(machine.mock_telemetry.model_copy(update={"event": "ENCODER_PRESS"}), "COM-test")
-    assert machine.state.encoder_press_revision == 1 and not machine.state.gaze_active
-    assert machine.state.oled_state.privacy_lock
+    assert machine.state.encoder_press_revision == 1 and machine.state.gaze_active
+    assert oled.oled_cue == "WAKE_GAZE" and not machine.state.playing
 
 
 def reply(content):
@@ -291,11 +296,16 @@ def test_event_vision_memory_jpeg_dwell_and_next_track(rig_factory, tmp_path, mo
         if activity == "CODING":
             assert any(m["payload"].get("command") == "CROSSFADE_TO" and m["payload"]["duration_s"] == 1.5
                        for m in messages)
+        else:
+            assert not machine.state.playing and machine.vision.live
         machine.play(False)
+        rig.clock[0] += scene_gate.COOLDOWN_SECONDS[mode]
         await machine.handle(s.SceneCapture())
         machine.telemetry(machine.mock_telemetry.model_copy(update={"event": "ATTENTION_SPIKE"}), None)
         rig.frames(12)
-        assert len(calls) == 1 and not machine.state.camera_active
+        await machine.vision.scene_job
+        assert len(calls) == 2 and machine.state.vlm_status == "ready"
+        assert machine.vision.live and not machine.state.playing and not machine.state.oled_state.privacy_lock
     asyncio.run(run())
     assert [p.name for p in tmp_path.iterdir()] == ["hippocampus.json"]
 
@@ -334,7 +344,8 @@ def test_motion_settles_once_and_all_sources_share_cooldown(rig_factory, mode, c
     asyncio.run(run())
 
 
-def test_lock_cancels_inflight_and_discards_late_scene_response(rig_factory):
+@pytest.mark.parametrize("switch_camera_off", [False, True])
+def test_inflight_scene_survives_pause_and_is_discarded_on_camera_off(rig_factory, switch_camera_off):
     started, released = asyncio.Event(), asyncio.Event()
     calls = []
     async def slow(request):
@@ -348,17 +359,22 @@ def test_lock_cancels_inflight_and_discards_late_scene_response(rig_factory):
     rig, _ = rig_factory(slow)
     m = rig.machine
     async def run():
+        m.play(True)
         rig.frame()
         m.vision.request_scene("手动")
         task = m.vision.scene_job
         await started.wait()
         m.play(False)
+        assert m.vision.scene_job is task and m.vision.live
         m.vision.request_scene("手动")
-        m.play(True)
-        rig.frame()
+        if switch_camera_off:
+            m.vision.configure(False)
+            m.vision.configure(True)
+            rig.frame()
         released.set()
         await task
-        assert m.state.candidate_activity is None and m.state.activity == "STUDY" and len(calls) == 1
+        assert m.state.candidate_activity == (None if switch_camera_off else "RELAX")
+        assert not m.state.playing and m.state.activity == "STUDY" and len(calls) == 1
     asyncio.run(run())
 
 
@@ -393,11 +409,8 @@ def test_capture_precedes_slow_routing_remote_name_uses_held_crop(rig_factory, a
         m.play(True)
         rig.frames(16)
         await m.utterance(text)
-        assert len(m.state.reflexes) == 1
-        if action == "PAUSE":
-            assert not images and m.state.oled_state.privacy_lock
-            m.play(True)
-            rig.frame(hand=False)
+        assert m.state.playing == (action == "NEXT") and m.vision.live
+        assert len(m.state.reflexes) == 1 and m.vision.names
         await asyncio.gather(*m.vision.names)
         item, = m.state.reflexes
         assert item.label == "举指示意" and item.learned_from_utterance == text
@@ -405,6 +418,8 @@ def test_capture_precedes_slow_routing_remote_name_uses_held_crop(rig_factory, a
         assert s.MemoryState.model_validate_json(m.memory.path.read_bytes()).reflexes == [item]
         if action == "NEXT":
             before = m.state.playback_revision
+            rig.frames(12)
+            assert m.state.playback_revision == before
             rig.clock[0] += 3
             rig.frames(9)
             assert m.state.playback_revision == before
@@ -421,23 +436,25 @@ def test_audio_upload_pairs_before_asr_and_reset_invalidates_old_pair(tmp_path, 
             camera_clock[0] += 5
             rig.frames(12, hand=False)
             return httpx.Response(200, json={"text": "嘘，先别放了"})
+        if json.loads(request.content)["model"] == "test-vision":
+            return reply({"label": "举指示意"})
         return reply({"intent": "PLAYBACK_CONTROL", "action": "PAUSE", "reply_tts": "已暂停"})
-    app = create_app(Settings(LLM_API_KEY="mock"), memory_path=tmp_path / "memory.json", hardware=False,
-                     http_transport=httpx.MockTransport(provider))
+    app = create_app(Settings(LLM_API_KEY="mock", VLM_MODEL="test-vision"), memory_path=tmp_path / "memory.json",
+                     hardware=False, http_transport=httpx.MockTransport(provider))
     with TestClient(app) as client:
         m = app.state.machine
         rig = Rig(m, camera_clock)
+        client.portal.call(m.play, True)
         client.portal.call(m.vision.configure, True)
         client.portal.call(rig.frames, 16)
         result = client.post("/api/voice/transcribe", files={"file": ("clip.webm", b"utterance", "audio/webm")})
         assert result.json()["route"]["action"] == "PAUSE"
-        assert calls == ["/v1/audio/transcriptions", "/v1/chat/completions"]
-        assert len(m.state.reflexes) == 1 and m.state.oled_state.privacy_lock
-        client.portal.call(m.vision.configure, False)
-        assert m.vision.pending_name is None
+        client.portal.call(lambda: asyncio.gather(*m.vision.names))
+        assert calls == ["/v1/audio/transcriptions", "/v1/chat/completions", "/v1/chat/completions"]
+        item, = m.state.reflexes
+        assert (item.action, item.label) == ("PAUSE_MUTE", "举指示意")
+        assert not m.state.playing and not m.state.oled_state.privacy_lock and m.vision.live
         client.portal.call(m.handle, s.ResetPriors())
-        client.portal.call(m.play, True)
-        client.portal.call(m.vision.configure, True)
         # A slow, already queued command cannot resurrect a pre-reset gesture.
         client.portal.call(rig.frames, 16)
         pairing = client.portal.call(m.vision.capture)
@@ -497,8 +514,8 @@ def test_blank_key_with_live_frames_never_dispatches_vision(rig_factory, tmp_pat
     asyncio.run(run())
 
 
-def test_single_camera_mjpeg_and_privacy_cutoff(tmp_path, monkeypatch):
-    opened, released, streamed = [], Event(), Event()
+def test_single_camera_mjpeg_continues_through_pause_until_camera_off(tmp_path, monkeypatch):
+    opened, released, streamed, streamed_paused = [], Event(), Event(), Event()
     face, hand = landmarks()
     class Camera:
         def read(self):
@@ -518,11 +535,15 @@ def test_single_camera_mjpeg_and_privacy_cutoff(tmp_path, monkeypatch):
         original = m.vision.mjpeg
         async def observed(generation):
             async for part in original(generation):
-                streamed.set()
+                if m.state.playing:
+                    streamed.set()
+                else:
+                    streamed_paused.set()
                 yield part
         monkeypatch.setattr(m.vision, "mjpeg", observed)
         with client.websocket_connect("/ws") as ws:
             assert not ws.receive_json()["payload"]["camera_requested"]
+            client.portal.call(m.play, True)
             for _ in range(2):
                 ws.send_json({"type": "CAMERA_CONTROL", "payload": {"enabled": True}})
             while True:
@@ -533,8 +554,11 @@ def test_single_camera_mjpeg_and_privacy_cutoff(tmp_path, monkeypatch):
                 response = pool.submit(client.get, "/api/camera/stream")
                 try:
                     assert streamed.wait(3)
-                finally:
                     client.portal.call(m.play, False)
+                    assert streamed_paused.wait(3)
+                    assert m.vision.live and not released.is_set() and not m.state.oled_state.privacy_lock
+                finally:
+                    ws.send_json({"type": "CAMERA_CONTROL", "payload": {"enabled": False}})
                 res = response.result(timeout=3)
             assert opened == [3] and released.wait(2)
             assert res.headers["content-type"] == "multipart/x-mixed-replace; boundary=frame"
@@ -543,10 +567,7 @@ def test_single_camera_mjpeg_and_privacy_cutoff(tmp_path, monkeypatch):
             image = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
             assert image[306:314, 242:256].max() > 100  # face corner on the otherwise black image
             assert image[232:242, 316:325].max() > 100  # index fingertip
-            assert client.get("/api/camera/stream").status_code == 423
+            assert client.get("/api/camera/stream").status_code == 204
             assert m.vision.preview is None and m.vision.latest is None
-            ws.send_json({"type": "CAMERA_CONTROL", "payload": {"enabled": False}})
-            while ws.receive_json().get("payload", {}).get("camera_requested") is not False:
-                pass
             client.portal.call(m.play, True)
             assert client.get("/api/camera/stream").status_code == 204 and opened == [3]

@@ -351,9 +351,6 @@ h1 {
   padding: 8px 0;
 }
 .camera-grid > img { object-fit: contain; background: #141b18; }
-.camera-grid.locked {
-  background: #131713;
-}
 .hand {
   transform-origin: center;
 }
@@ -377,13 +374,6 @@ h1 {
   right: 12px;
   background: #17201ad9;
   padding: 1px 3px;
-}
-.cam-alert {
-  position: absolute;
-  inset: 45% 0 auto;
-  text-align: center;
-  color: var(--muted);
-  font-size: 12px;
 }
 .camera-corner {
   position: absolute;

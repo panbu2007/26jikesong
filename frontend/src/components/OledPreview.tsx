@@ -48,13 +48,6 @@ function draw(
   if (state.rain_overlay) {
     for (let i = 0; i < 11; i++) rect((5 + i * 29) % 128, (t / 25 + i * 13) % 42, 1, 3);
   }
-  if (state.privacy_lock) {
-    rect(55, 12, 18, 19, BLACK);
-    rect(59, 14, 10, 9);
-    rect(61, 16, 6, 6, BLACK);
-    rect(56, 20, 16, 10);
-    rect(63, 23, 2, 4, BLACK);
-  }
   rect(1, 45, 87 * (state.focus_progress ?? state.vol / 100), 1);
   if (state.focus_progress != null) rect(0, 0, 128 * state.focus_progress, 1);
   if (state.oled_cue === "FOCUS_TIMER") {

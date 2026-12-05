@@ -47,6 +47,7 @@ def machine(tmp_path, clock):
 def test_each_manual_preview_expires_on_both_transports(machine, clock, face):
     messages = []
     machine.emit = messages.append
+    machine.play(False)
     oled = machine.state.oled_state
     title = oled.title
     oled.spectrum = [3, 18, 29, 43, 69, 87]
@@ -69,7 +70,7 @@ def test_each_manual_preview_expires_on_both_transports(machine, clock, face):
     assert machine.oled_revision == revision + 1
 
 
-def test_events_and_privacy_precedence(machine, clock):
+def test_event_highlights_and_paused_companion_face(machine, clock):
     face = machine.state.oled_state
     def say(words):
         return asyncio.run(machine.utterance(words))
@@ -94,26 +95,42 @@ def test_events_and_privacy_precedence(machine, clock):
     assert face.taffy == "smile"
     say("今天上海天气怎么样")
     assert face.taffy == "dizzy"
-    say("暂停")
-    for mode in (False, True):
-        machine.inject(s.MockPayload(taffy_companion_mode=mode, taffy="angry"))
-        machine.cue("SYNAPSE_WINK", taffy="ok")
-        clock[0] += 30
+    for companion, resting_face in ((False, "none"), (True, "idle")):
+        machine.inject(s.MockPayload(taffy_companion_mode=companion))
+        say("暂停")
+        assert not machine.state.playing and not face.privacy_lock
+        assert (face.oled_cue, face.taffy) == ("SHUSH_LOCK", "shush")
+        clock[0] += 2.399
         machine.tick()
-        assert face.privacy_lock and face.taffy == "shush"
+        assert face.taffy == "shush"
+        clock[0] += 0.002
+        machine.tick()
+        assert face.taffy == resting_face
     say("恢复播放")
     assert not face.privacy_lock and face.taffy == "smile"
 
 
-@pytest.mark.parametrize(("words", "action", "face"), [("下一首", "NEXT_TRACK", "ok"), ("暂停", "PAUSE_MUTE", "shush")])
-def test_accompanying_gesture_learning_respects_privacy(machine, words, action, face):
+@pytest.mark.parametrize(("words", "action"), [("下一首", "NEXT_TRACK"), ("暂停", "PAUSE_MUTE")])
+@pytest.mark.parametrize("companion", [False, True])
+def test_accompanying_gesture_displays_ok_and_learned_label(machine, clock, words, action, companion):
+    machine.inject(s.MockPayload(taffy_companion_mode=companion))
     machine.play(True)
     machine.state.camera_active = True
     pose = HeldGesture(np.ones(66) / np.sqrt(66), np.ones(4), (0.2, 0.3), None)
     pairing = Accompaniment(machine.vision.training_revision, pose)
     asyncio.run(machine.route_utterance(words, machine.state.activity, pairing))
-    assert machine.state.reflexes[-1].action == action
-    assert machine.state.oled_state.taffy == face
+    item, = machine.state.reflexes
+    oled = machine.state.oled_state
+    assert item.action == action and machine.state.playing == (action == "NEXT_TRACK")
+    assert (oled.oled_cue, oled.taffy, oled.toast) == ("SYNAPSE_WINK", "ok", item.label)
+    assert machine.vision.live and not oled.privacy_lock
+    clock[0] += 2.401
+    machine.tick()
+    wire = machine.oled_output()[1]
+    assert (wire.taffy, wire.toast) == ("none", item.label)
+    clock[0] += 1
+    machine.tick()
+    assert oled.toast == "" and oled.taffy == machine.companion_face()
 
 
 @pytest.mark.parametrize(("elapsed", "face", "weight"), [(14.999, "pout", 0.53), (15, "none", 0.65)])
@@ -235,6 +252,9 @@ def test_input_state_serial_websocket_and_downlink(tmp_path, monkeypatch, clock)
                 if msg["type"] == "STATE_SNAPSHOT" and msg["payload"]["oled_revision"] >= 2:
                     assert msg["payload"]["oled_state"]["taffy"] == "none"
                     break
+            ws.send_json({"type": "MOCK_INJECT", "payload": {"oled_cue": "SHUSH_LOCK"}})
+            paused = wait_wire("shush", 0)
+            assert paused["privacy_lock"] is False and paused["oled_cue"] == "SHUSH_LOCK"
 
 
 @pytest.mark.parametrize("kind", ["scene", "intent", "gesture"])

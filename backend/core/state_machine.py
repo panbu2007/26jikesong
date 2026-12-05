@@ -28,7 +28,7 @@ CUES: dict[s.OledCue, tuple[s.Mood, s.Animation]] = {
 TAFFY_HIGHLIGHT_SECONDS = 2.4
 CUE_FACES: dict[s.OledCue, s.TaffyExpression] = {
     "WAKE_GAZE": "surprise", "TUNE_HAPPY": "smile", "SYNAPSE_WINK": "wink",
-    "FOCUS_TIMER": "salute", "BOUNDARY_CONFUSED": "dizzy",
+    "SHUSH_LOCK": "shush", "FOCUS_TIMER": "salute", "BOUNDARY_CONFUSED": "dizzy",
 }
 
 
@@ -61,7 +61,6 @@ class StateMachine:
         self.anim_until = self.tap_until = self.listened = 0.0
         self.started_at: float | None = None
         self.play_requested = False
-        self.paused_privately = False
         self.vision = VisionController(self, settings, transport)
         self.track_edge: tuple[s.Activity, LightScope, s.SoundTarget] | None = None
         self.temporary_playback = working.active
@@ -114,16 +113,14 @@ class StateMachine:
     def update_taffy(self, highlight: s.TaffyExpression = "none") -> bool:
         oled = self.state.oled_state
         now = monotonic()
-        if oled.privacy_lock:
-            face, self.taffy_until = "shush", 0.0
-        elif highlight != "none":
+        if highlight != "none":
             oled.taffy, self.taffy_started_at = highlight, now
             self.taffy_until = now + TAFFY_HIGHLIGHT_SECONDS
             return True
-        elif now < self.taffy_until:
+        if now < self.taffy_until:
             return False
-        else:
-            face, self.taffy_until = self.companion_face(), 0.0
+        self.taffy_until = 0.0
+        face = "none" if oled.oled_cue == "SYNAPSE_WINK" and oled.toast else self.companion_face()
         if face == oled.taffy:
             return False
         oled.taffy, self.taffy_started_at = face, now
@@ -131,15 +128,8 @@ class StateMachine:
 
     def cue(self, name: s.OledCue, toast: str = "", *, taffy: s.TaffyExpression | None = None) -> None:
         oled = self.state.oled_state
-        locked = self.paused_privately or self.state.current_profile == "SILENCE" or name == "SHUSH_LOCK"
-        changed = locked != oled.privacy_lock
-        if locked and name != "SYNAPSE_WINK":
-            name = "SHUSH_LOCK"
         oled.oled_cue = name
         oled.mood, oled.one_shot_anim = CUES[name]
-        oled.privacy_lock = locked
-        if changed:
-            self.vision.refresh()
         oled.rain_overlay = self.state.rain_enabled or name == "AMBIENT_RAIN"
         oled.toast = toast
         self.update_taffy(taffy if taffy is not None else CUE_FACES.get(name, "none"))
@@ -281,7 +271,6 @@ class StateMachine:
     def play(self, enabled: bool) -> None:
         state = self.state
         self.play_requested = enabled
-        self.paused_privately = not enabled
         state.playing = enabled and state.current_profile != "SILENCE"
         if state.playing and self.started_at is None:
             self.started_at = monotonic()
@@ -298,7 +287,6 @@ class StateMachine:
         return self.listened + (monotonic() - self.started_at if self.started_at is not None else 0)
 
     def gaze(self, enabled: bool, *, show_cue: bool = True) -> None:
-        enabled = enabled and not self.state.oled_state.privacy_lock
         if self.state.gaze_active == enabled:
             return
         self.state.gaze_active = enabled
@@ -467,7 +455,6 @@ class StateMachine:
             resolved_track=track if track and track.url.startswith("/api/netease/stream/") else None))
         self.sync_memory()
         self.play_requested = True
-        self.paused_privately = False
         self.select(profile, track, taffy="smile")
 
     def focus(self, decision: RouteDecision) -> None:
@@ -517,14 +504,16 @@ class StateMachine:
             self.sync_memory()
             play_custom = bool(decision.custom_query and applies and decision.light in ("ANY", state.light_level))
             if play_custom:
-                self.play_requested, self.paused_privately = True, False
+                self.play_requested = True
             if applies and decision.profile == "SILENCE" and decision.light in ("ANY", state.light_level):
                 self.select("SILENCE", None)
             elif applies:
                 self.choose_context(force=was_temporary or play_custom, immediate=play_custom)
             self.save_prefs()
-            cue = "SHUSH_LOCK" if applies and state.current_profile == "SILENCE" else "SYNAPSE_WINK"
-            self.cue(cue, decision.reply_tts, taffy="love")
+            if applies and state.current_profile == "SILENCE":
+                self.cue("SHUSH_LOCK", decision.reply_tts)
+            else:
+                self.cue("SYNAPSE_WINK", decision.reply_tts, taffy="love")
             self.log("SLOW_BRAIN", f"长期偏好 · {scene} × {decision.light} → {decision.custom_query or decision.profile}")
         elif intent == Intent.ONE_SHOT_PLAY:
             preferred = decision.profile or state.current_profile
@@ -615,6 +604,8 @@ class StateMachine:
             self.apply_route(decision, context, tracks)
             if learned:
                 self.cue("SYNAPSE_WINK", learned.label, taffy="ok")
+                # The board can show the name strip once the full-screen OK animation finishes.
+                self.anim_until += TAFFY_HIGHLIGHT_SECONDS
                 if pairing.gesture.crop is not None:
                     self.vision.name_gesture(learned.id, pairing.gesture.crop)
             self.log("SLOW_BRAIN", f"{decision.intent.value} · {text}")
@@ -687,12 +678,12 @@ class StateMachine:
             dirty = True
         if self.anim_until and monotonic() >= self.anim_until:
             state.oled_state.one_shot_anim, state.oled_state.toast = "none", ""
-            if state.oled_state.privacy_lock:
-                state.oled_state.oled_cue, state.oled_state.mood = "SHUSH_LOCK", "FROZEN"
-            elif self.timer.deadline is not None:
+            if self.timer.deadline is not None:
                 state.oled_state.oled_cue, state.oled_state.mood = "FOCUS_TIMER", "DEFAULT"
             elif state.gaze_active:
                 state.oled_state.oled_cue, state.oled_state.mood = "WAKE_GAZE", "CURIOUS"
+            elif not state.playing:
+                state.oled_state.oled_cue, state.oled_state.mood = "SHUSH_LOCK", "FROZEN"
             elif state.oled_state.oled_cue == "WAKE_GAZE":
                 state.oled_state.oled_cue, state.oled_state.mood = "IDLE_BREATH", "DEFAULT"
             self.anim_until, dirty = 0, True

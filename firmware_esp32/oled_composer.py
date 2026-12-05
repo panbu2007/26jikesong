@@ -149,13 +149,6 @@ class OledComposer:
         # 2) 清空底栏 (y=42..63)，自然裁切从底边滑入/滑出的手部动画
         fb.fill_rect(0, 42, 128, 22, 0)
 
-        # shush 手势期间暂让位，避免与中间隐私锁图标重叠
-        if state.get("privacy_lock") and self.gestures.name != "shush":
-            fb.fill_rect(53, 9, 22, 22, 0)
-            fb.rect(59, 11, 10, 10, 1)
-            fb.fill_rect(56, 18, 16, 11, 1)
-            fb.vline(64, 21, 5, 0)
-
         progress = state.get("focus_progress")
         if state.get("oled_cue") == "FOCUS_TIMER":
             fb.rect(2, 3, 8, 8, 1)
