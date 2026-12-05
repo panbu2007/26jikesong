@@ -342,7 +342,7 @@ h1 {
   background-size: 16px 16px;
 }
 .camera-grid > svg,
-.camera-grid > video {
+.camera-grid > img {
   height: 100%;
   width: 100%;
   object-fit: cover;
@@ -350,6 +350,7 @@ h1 {
 .camera-grid > svg {
   padding: 8px 0;
 }
+.camera-grid > img { object-fit: contain; background: #141b18; }
 .camera-grid.locked {
   background: #131713;
 }
@@ -948,6 +949,13 @@ select {
 }
 .voice-input[aria-pressed="true"] { color: var(--amber); background: #342c22; }
 .voice-status { margin: -5px 15px 10px; color: var(--muted); font-size: 11px; }
+.gaze-input { display: flex; align-items: center; gap: 6px; margin: 0 15px 12px; color: var(--muted); font-size: 12px; }
+.gaze-input input, .vision-metrics progress { accent-color: var(--lime); }
+.vision-metrics { display: grid; gap: 7px; padding: 9px 15px 0; color: var(--muted); font-size: 11px; }
+.vision-metrics label, .vision-metrics > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vision-metrics progress { flex: 1; width: 40px; height: 5px; }
+.vision-metrics b { min-width: 3ch; text-align: right; }
+.vision-metrics button { padding: 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--lime); }
 .script-drawer { border-top: 1px solid var(--line); padding: 8px 15px; font-size: 11px; }
 .script-drawer summary { cursor: pointer; color: var(--muted); }
 .script-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 0 2px; }

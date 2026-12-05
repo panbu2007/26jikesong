@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal
 
-from ..schemas import (Activity, LightLevel, MemoryState, SoundTarget, SynapseEdge,
+from ..schemas import (Activity, GestureReflexItem, LightLevel, MemoryState, SoundTarget, SynapseEdge,
                        TransitionMode, WorkingMemoryState)
 
 LightScope = LightLevel | Literal["ANY"]
@@ -92,6 +92,10 @@ class Hippocampus:
 
     def set_working(self, working: WorkingMemoryState) -> None:
         self.save(self.state.model_copy(update={"working_memory": working}))
+
+    def store_reflex(self, item: GestureReflexItem, replace_id: str | None = None) -> None:
+        items = [r for r in self.state.reflexes if r.id not in (item.id, replace_id)]
+        self.save(self.state.model_copy(update={"reflexes": [*items, item]}))
 
     def reinforce(self, key: tuple[Activity, LightScope, SoundTarget], delta: float) -> SynapseEdge | None:
         state = self.state.model_copy(deep=True)

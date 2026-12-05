@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import {
   Activity as Pulse,
   ChevronDown,
@@ -8,9 +8,7 @@ import {
   FlaskConical,
   Moon,
   Play,
-  Send,
   Sun,
-  Terminal,
 } from "lucide-react";
 import {
   activities,
@@ -22,6 +20,7 @@ import {
   type Snapshot,
 } from "../contracts";
 import VoiceInput from "./VoiceInput";
+import type { WebAudioEngine } from "../audio/WebAudioEngine";
 
 const scripts = [
   "以后看书给我放邓紫棋", "现在临时放首晴天", "人声太吵换成纯器乐", "背景叠一层窗外雨声",
@@ -32,19 +31,16 @@ export function EventFeed({
   logs,
   submit,
   online,
-  cloud,
-  unlock,
+  state,
+  engine,
 }: {
   logs: Log[];
   submit: (text: string) => Promise<boolean>;
   online: boolean;
-  cloud: boolean;
-  unlock: () => Promise<void>;
+  state: Snapshot;
+  engine: WebAudioEngine;
 }) {
   const [filter, setFilter] = useState<Brain>();
-  const [text, setText] = useState("");
-  const [voiceStatus, setVoiceStatus] = useState("");
-  const input = useRef<HTMLInputElement>(null);
   const visible = logs.filter((l) => !filter || l.brain === filter);
   return (
     <section className="panel events">
@@ -86,30 +82,7 @@ export function EventFeed({
         ))}
         {!visible.length && <p className="empty-line">等待通道事件</p>}
       </div>
-      <form
-        className="command"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          if (text.trim() && (await submit(text.trim()))) setText("");
-        }}
-      >
-        <Terminal size={15} />
-        <input
-          ref={input}
-          aria-label="快捷文本指令"
-          maxLength={512}
-          value={text}
-          disabled={!online}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="输入指令，如「叠一层雨声」"
-        />
-        <VoiceInput online={online} cloud={cloud} unlock={unlock} submit={submit}
-          status={setVoiceStatus} focusText={() => input.current?.focus()} />
-        <button aria-label="发送指令" disabled={!text.trim() || !online}>
-          <Send size={14} />
-        </button>
-      </form>
-      {voiceStatus && <p className="voice-status" role="status">{voiceStatus}</p>}
+      <VoiceInput online={online} state={state} engine={engine} submit={submit} />
       <details className="script-drawer">
         <summary>游园会核心剧本</summary>
         <div className="script-chips">

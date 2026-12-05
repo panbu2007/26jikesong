@@ -100,7 +100,7 @@ export default function App() {
         </div>}
         {state ? (
           <div className="console-grid">
-            <Perception state={state} />
+            <Perception state={state} online={online} send={send} />
             <div className="column">
               <SynapseGraph state={state} library={library} />
               <section className="panel memory">
@@ -150,8 +150,7 @@ export default function App() {
               />
             </div>
             <aside className="column">
-              <EventFeed logs={logs} submit={submit} online={online} cloud={!!state.cloud_asr_available}
-                unlock={() => engine.unlock()} />
+              <EventFeed logs={logs} submit={submit} online={online} state={state} engine={engine} />
               <Injection state={state} inject={inject} online={online} />
             </aside>
           </div>

@@ -27,6 +27,7 @@ export class WebAudioEngine {
   private audition?: Voice;
   private auditionTimeout = 0;
   private duck = 1;
+  private listening = false;
   private feedback?: AbortController;
   private feedbackSounding = false;
   private quietMonitor?: AbortController;
@@ -256,7 +257,7 @@ export class WebAudioEngine {
     const duck = state.gaze_active ? 0.2 : 1;
     if (this.duck !== duck) {
       this.duck = duck;
-      this.mixMusic();
+      this.mixMusic(1, 0.25);
     }
     if (this.playbackRevision !== state.playback_revision) {
       this.rest = undefined;
@@ -275,8 +276,32 @@ export class WebAudioEngine {
 
   private mixMusic(ceiling = 1, duration = 0.2) {
     if (!this.ctx || !this.music) return;
-    const gain = Math.min(ceiling, this.duck, this.audition ? 0.12 : 1, this.feedbackSounding || this.conversation ? 0.2 : 1);
+    const gain = Math.min(ceiling, this.duck, this.audition ? 0.12 : 1,
+      this.feedbackSounding || this.conversation || this.listening ? 0.2 : 1);
     ramp(this.music.gain, gain, this.ctx.currentTime, duration);
+  }
+
+  setListening(listening: boolean) {
+    this.listening = listening;
+    this.mixMusic(1, 0.25);
+  }
+
+  monitorSpeech(stream: MediaStream, sample: (rms: number) => void) {
+    const ctx = this.ctx!;
+    const input = ctx.createMediaStreamSource(stream);
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 1024;
+    input.connect(meter);
+    const data = new Float32Array(meter.fftSize);
+    const timer = window.setInterval(() => {
+      meter.getFloatTimeDomainData(data);
+      sample(Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length));
+    }, 50);
+    return () => {
+      clearInterval(timer);
+      input.disconnect();
+      meter.disconnect();
+    };
   }
 
   private monitorConversation(enabled: boolean) {
@@ -292,26 +317,17 @@ export class WebAudioEngine {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
       const stop = () => stream.getTracks().forEach((track) => track.stop());
       if (monitor.signal.aborted) return stop();
-      const input = this.ctx!.createMediaStreamSource(stream);
-      const meter = this.ctx!.createAnalyser();
-      meter.fftSize = 512;
-      input.connect(meter);
-      const samples = new Float32Array(meter.fftSize);
       let holdUntil = 0;
-      const timer = window.setInterval(() => {
-        meter.getFloatTimeDomainData(samples);
-        const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+      const unmeter = this.monitorSpeech(stream, rms => {
         const now = performance.now();
         if (rms > 0.045) holdUntil = now + 550;
         if (this.conversation !== (now < holdUntil)) {
           this.conversation = now < holdUntil;
           this.mixMusic();
         }
-      }, 100);
+      });
       monitor.signal.addEventListener("abort", () => {
-        clearInterval(timer);
-        input.disconnect();
-        meter.disconnect();
+        unmeter();
         stop();
       }, { once: true });
     };

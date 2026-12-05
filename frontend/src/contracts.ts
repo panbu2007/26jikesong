@@ -128,6 +128,16 @@ export interface Snapshot {
   dwell_seconds: number;
   light_level: Light;
   gaze_active: boolean;
+  camera_requested?: boolean;
+  camera_active?: boolean;
+  camera_available?: boolean;
+  camera_status?: string;
+  yaw_ratio?: number | null;
+  pitch_ratio?: number | null;
+  hand_stability?: number;
+  reflex_match_score?: number;
+  vlm_status?: string;
+  encoder_press_revision?: number;
   esp32: Telemetry;
   serial_connected: boolean;
   serial_port: string | null;
@@ -191,6 +201,8 @@ export type ServerMessage =
   | { type: "AUDIO_COMMAND"; payload: AudioCommand };
 export type ClientMessage =
   | { type: "MODE_SWITCH"; payload: { mode: Mode } }
+  | { type: "CAMERA_CONTROL"; payload: { enabled: boolean } }
+  | { type: "SCENE_CAPTURE"; payload: Record<string, never> }
   | { type: "RESET_PRIORS"; payload: Record<string, never> }
   | { type: "MOCK_INJECT"; payload: Mock }
   | { type: "SPECTRUM_FRAME"; payload: { spectrum: Spectrum } }

@@ -11,7 +11,7 @@ from ..config import Settings
 from ..hardware.serial_bridge import SerialBridge
 from ..library_scanner import LibraryScanner
 from ..memory.hippocampus import Hippocampus, LightScope
-from ..perception.fast_vision import FastVision, VisionSample
+from ..perception.controller import Accompaniment, VisionController
 from ..perception.gesture_reflex import GestureReflex
 from ..perception.scene_gate import DWELL_SECONDS, SceneGate
 from ..voice.asr_tts import VoiceFeedback
@@ -32,7 +32,7 @@ class StateMachine:
                  emit: Callable[[s.ServerMessage], None], transport: httpx.AsyncBaseTransport | None = None):
         self.library, self.memory, self.emit = library, memory, emit
         self.gate, self.timer = SceneGate(), FocusTimer()
-        self.vision, self.router = FastVision(settings.CAMERA_INDEX), LlmRouter(settings, transport)
+        self.router = LlmRouter(settings, transport)
         self.voice = VoiceFeedback()
         self.route_lock = asyncio.Lock()
         self.mock_telemetry = SerialBridge.offline_telemetry()
@@ -50,12 +50,16 @@ class StateMachine:
         self.anim_until = self.tap_until = self.listened = 0.0
         self.started_at: float | None = None
         self.play_requested = False
+        self.paused_privately = False
+        self.vision = VisionController(self, settings, transport)
         self.track_edge: tuple[s.Activity, LightScope, s.SoundTarget] | None = None
         self.temporary_playback = working.active
         self.history_key = None
         self.last_volume_turn = self.last_volume_reward = float("-inf")
         self.volume_baseline = self.raw_volume = self.mock_telemetry.vol
         self.bind_track_edge()
+        if profile == "SILENCE":
+            self.cue("SHUSH_LOCK")
 
     def snapshot(self) -> None:
         self.emit(s.SnapshotMessage(payload=self.state))
@@ -70,9 +74,15 @@ class StateMachine:
 
     def cue(self, name: s.OledCue, toast: str = "") -> None:
         oled = self.state.oled_state
+        locked = self.paused_privately or self.state.current_profile == "SILENCE" or name == "SHUSH_LOCK"
+        changed = locked != oled.privacy_lock
+        if locked and name != "SYNAPSE_WINK":
+            name = "SHUSH_LOCK"
         oled.oled_cue = name
         oled.mood, oled.one_shot_anim = CUES[name]
-        oled.privacy_lock = name == "SHUSH_LOCK" or self.state.current_profile == "SILENCE"
+        oled.privacy_lock = locked
+        if changed:
+            self.vision.refresh()
         oled.rain_overlay = self.state.rain_enabled or name == "AMBIENT_RAIN"
         oled.toast = toast
         self.oled_revision += 1
@@ -113,7 +123,7 @@ class StateMachine:
 
     def select(self, target: s.SoundTarget, track: s.Track | None, *, queue: bool = False) -> None:
         state = self.state
-        if queue and target != "SILENCE":
+        if queue:
             state.next_track_profile, state.next_track = target, track
             self.audio("QUEUE_NEXT", profile=target, track=track)
             return
@@ -136,29 +146,37 @@ class StateMachine:
             self.audio("CROSSFADE_TO", profile=target, track=track)
             self.remember_playback()
 
-    def choose_context(self, *, force: bool = False, immediate: bool = False) -> None:
+    def choose_context(self, *, force: bool = False, immediate: bool = False, queue_only: bool = False) -> None:
         state = self.state
         edge = self.memory.preferred_edge(state.activity, state.light_level)
         state.preferred_profile = edge.to if edge else "SILENCE"
         target = self.memory.target(state.activity, state.light_level)
-        if target == state.current_profile and not force:
+        if target == state.current_profile and not force and not queue_only:
             state.next_track_profile = state.next_track = None
             self.bind_track_edge()
             self.remember_playback()
         else:
-            self.select(target, self.library.next_track(target),
-                        queue=not immediate and state.mode == s.TransitionMode.PROD_MODE and state.playing)
+            after = state.current_track if queue_only and target == state.current_profile else None
+            self.select(target, self.library.next_track(target, after),
+                        queue=queue_only or (not immediate and state.mode == s.TransitionMode.PROD_MODE
+                                             and state.playing and target != "SILENCE"))
 
-    def confirm(self, activity: s.Activity) -> None:
+    def candidate(self, activity: s.Activity | None, *, from_camera: bool = False) -> None:
+        self.gate.observe(activity if activity != self.state.activity else None, from_camera=from_camera)
+        self.state.candidate_activity = self.gate.candidate
+        self.state.candidate_progress = self.gate.progress(self.state.mode)
+
+    def confirm(self, activity: s.Activity, *, from_camera: bool = False) -> None:
         self.gate.observe(None)
         self.state.candidate_activity, self.state.candidate_progress = None, 0
         self.state.activity = activity
-        self.choose_context()
+        self.choose_context(queue_only=from_camera and self.state.mode == s.TransitionMode.PROD_MODE)
         self.log("FAST_BRAIN", f"活动稳态已确认 · {activity.value}")
 
     def play(self, enabled: bool) -> None:
         state = self.state
         self.play_requested = enabled
+        self.paused_privately = not enabled
         state.playing = enabled and state.current_profile != "SILENCE"
         if state.playing and self.started_at is None:
             self.started_at = monotonic()
@@ -174,11 +192,14 @@ class StateMachine:
     def elapsed(self) -> float:
         return self.listened + (monotonic() - self.started_at if self.started_at is not None else 0)
 
-    def gaze(self, enabled: bool) -> None:
-        self.vision.observe(VisionSample(enabled))
-        self.state.gaze_active = self.vision.latest.gaze_active
+    def gaze(self, enabled: bool, *, show_cue: bool = True) -> None:
+        enabled = enabled and not self.state.oled_state.privacy_lock
+        if self.state.gaze_active == enabled:
+            return
+        self.state.gaze_active = enabled
         self.audio("SET_DUCKING", gain=0.2 if enabled else 1, duration_s=0.25)
-        self.cue("WAKE_GAZE" if enabled else "IDLE_BREATH")
+        if show_cue:
+            self.cue("WAKE_GAZE" if enabled else "IDLE_BREATH")
 
     def reinforce(self, delta: float) -> bool:
         if self.track_edge and self.state.playing and not self.state.working_memory.active:
@@ -248,9 +269,11 @@ class StateMachine:
         elif data.event == "ENCODER_TURN":
             self.encoder_feedback(old_vol, data.vol)
         elif data.event == "ENCODER_PRESS":
-            self.gaze(True)
+            state.encoder_press_revision += 1
+            self.cue("WAKE_GAZE")
         elif data.event == "ATTENTION_SPIKE":
             self.cue("WAKE_GAZE" if data.presence else "IDLE_BREATH")
+            self.vision.request_scene("ESP32 注意力")
         if old_light != data.light_level:
             self.choose_context()
 
@@ -283,16 +306,12 @@ class StateMachine:
         if data.activity is not None:
             self.confirm(data.activity)
         if data.candidate_activity is not None:
-            self.gate.observe(data.candidate_activity if data.candidate_activity != state.activity else None)
-            state.candidate_activity = self.gate.candidate
-            state.candidate_progress = self.gate.progress(state.mode)
-        if data.gaze_active is not None:
+            self.candidate(data.candidate_activity)
+        if data.gaze_active is not None and not state.camera_active:
             self.gaze(data.gaze_active)
         if data.gesture == "record":
-            memory = self.memory.state.model_copy(deep=True)
             item = GestureReflex.record_mock()
-            memory.reflexes = [r for r in memory.reflexes if r.id != item.id] + [item]
-            self.memory.save(memory)
+            self.memory.store_reflex(item)
             self.sync_memory()
             self.cue("SYNAPSE_WINK")
         elif data.gesture == "trigger":
@@ -301,6 +320,8 @@ class StateMachine:
             else:
                 self.log("FAST_BRAIN", "手势未触发 · 需先录制且开启正脸注视")
         if data.oled_cue:
+            if data.oled_cue == "SHUSH_LOCK":
+                self.paused_privately = True
             self.cue(data.oled_cue)
         if data.mood:
             state.oled_state.mood = data.mood
@@ -312,6 +333,7 @@ class StateMachine:
             override_track=track.title if track else None, reason=reason, expires_after_tracks=count))
         self.sync_memory()
         self.play_requested = True
+        self.paused_privately = False
         self.select(profile, track)
 
     def focus(self, decision: RouteDecision) -> None:
@@ -405,14 +427,23 @@ class StateMachine:
             self.cue("BOUNDARY_CONFUSED", "专注桌面声场陪伴")
 
     async def utterance(self, text: str, context: s.Activity | None = None) -> RouteDecision:
-        context = context or self.state.activity
+        return await self.route_utterance(text, context or self.state.activity, self.vision.capture())
+
+    async def route_utterance(self, text: str, context: s.Activity, pairing: Accompaniment | None) -> RouteDecision:
         async with self.route_lock:
             if self.router.remote_enabled:
                 self.cue("THINKING")
                 self.log("SLOW_BRAIN", f"正在解析语音意图 · {text}")
                 self.snapshot()
             decision = await self.router.route(text, lambda: self.log("SLOW_BRAIN", "远程路由未就绪 · 已切换本地规则"))
+            learned = None
+            if decision.intent == Intent.PLAYBACK_CONTROL and decision.action in ("PAUSE", "NEXT"):
+                learned = self.vision.learn(pairing, "PAUSE_MUTE" if decision.action == "PAUSE" else "NEXT_TRACK", text)
             self.apply_route(decision, context)
+            if learned:
+                self.cue("SYNAPSE_WINK", learned.label)
+                if pairing.gesture.crop is not None:
+                    self.vision.name_gesture(learned.id, pairing.gesture.crop)
             self.log("SLOW_BRAIN", f"{decision.intent.value} · {text}")
             chime = "reject" if decision.intent == Intent.OUT_OF_SCOPE else "confirm"
             self.emit(s.AudioCommand(payload=self.voice.confirmation(decision.reply_tts, chime)))
@@ -423,11 +454,16 @@ class StateMachine:
         data = message.payload
         if isinstance(message, s.MockInject):
             self.inject(data)
+        elif isinstance(message, s.CameraControl):
+            self.vision.configure(data.enabled)
+        elif isinstance(message, s.SceneCapture):
+            self.vision.request_scene("手动")
         elif isinstance(message, s.ModeSwitch):
             self.memory.save(self.memory.state.model_copy(update={"mode": data.mode}))
             self.sync_memory()
             self.log("FAST_BRAIN", f"切换驻留档位 · {data.mode.value}")
         elif isinstance(message, s.ResetPriors):
+            self.vision.clear_training()
             self.memory.reset()
             self.sync_memory()
             self.choose_context(force=self.temporary_playback)
@@ -454,10 +490,11 @@ class StateMachine:
 
     def tick(self) -> None:
         state, dirty = self.state, False
+        self.vision.tick()
         if self.gate.candidate is not None:
             state.candidate_progress = self.gate.progress(state.mode)
             if state.candidate_progress >= 1:
-                self.confirm(self.gate.candidate)
+                self.confirm(self.gate.candidate, from_camera=self.gate.from_camera)
             dirty = True
         remaining = self.timer.remaining()
         if remaining != state.focus_remaining_s:
@@ -474,8 +511,14 @@ class StateMachine:
             dirty = True
         if self.anim_until and monotonic() >= self.anim_until:
             state.oled_state.one_shot_anim, state.oled_state.toast = "none", ""
-            if self.timer.deadline is not None and not state.oled_state.privacy_lock:
+            if state.oled_state.privacy_lock:
+                state.oled_state.oled_cue, state.oled_state.mood = "SHUSH_LOCK", "FROZEN"
+            elif self.timer.deadline is not None:
                 state.oled_state.oled_cue, state.oled_state.mood = "FOCUS_TIMER", "DEFAULT"
+            elif state.gaze_active:
+                state.oled_state.oled_cue, state.oled_state.mood = "WAKE_GAZE", "CURIOUS"
+            elif state.oled_state.oled_cue == "WAKE_GAZE":
+                state.oled_state.oled_cue, state.oled_state.mood = "IDLE_BREATH", "DEFAULT"
             self.anim_until, dirty = 0, True
         if self.tap_until and monotonic() >= self.tap_until:
             state.esp32.tap_action = "none"

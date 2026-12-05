@@ -8,6 +8,7 @@ import httpx
 from fastapi import FastAPI, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from . import schemas as s
@@ -74,8 +75,8 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
 
         async def slow_brain():
             while True:
-                text, activity = await app.state.utterances.get()
-                await machine.utterance(text, activity)
+                text, activity, pairing = await app.state.utterances.get()
+                await machine.route_utterance(text, activity, pairing)
 
         tasks = [asyncio.create_task(clock()), asyncio.create_task(slow_brain())]
         if hardware:
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await machine.vision.close()
             await machine.voice.close()
 
     app = FastAPI(title="SynapBox", version="0.1.0", lifespan=lifespan)
@@ -102,17 +104,27 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
     async def state():
         return app.state.machine.state
 
+    @app.get("/api/camera/stream")
+    async def camera_stream():
+        vision = app.state.machine.vision
+        headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        if not vision.live:
+            return Response(status_code=423 if vision.state.oled_state.privacy_lock else 204, headers=headers)
+        return StreamingResponse(vision.mjpeg(vision.camera.generation),
+                                 media_type="multipart/x-mixed-replace; boundary=frame", headers=headers)
+
     @app.post("/api/voice/transcribe")
     async def voice_input(file: UploadFile):
         machine = app.state.machine
         if not machine.router.remote_enabled:
             return {"status": "browser_fallback", "reason": "no_api_key", "text": "", "route": None}
+        pairing, activity = machine.vision.capture(), machine.state.activity
         try:
             text = await transcribe(settings, file, http_transport)
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, KeyError):
             machine.log("SLOW_BRAIN", "语音转写暂不可用 · 切换浏览器识别或文本输入")
             return {"status": "browser_fallback", "reason": "asr_unavailable", "text": "", "route": None}
-        return {"status": "ok", "text": text, "route": await machine.utterance(text)}
+        return {"status": "ok", "text": text, "route": await machine.route_utterance(text, activity, pairing)}
 
     @app.get("/api/voice/tts")
     async def voice_output(text: Annotated[str, Query(min_length=1, max_length=15, pattern=r"\S")]):
@@ -168,7 +180,8 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
                     machine.log("FAST_BRAIN", f"消息校验失败 · {error['loc']} {error['type']}")
                     continue
                 if isinstance(message, s.UserUtterance) and machine.router.remote_enabled:
-                    app.state.utterances.put_nowait((message.payload.text.strip(), machine.state.activity))
+                    app.state.utterances.put_nowait((message.payload.text.strip(), machine.state.activity,
+                                                     machine.vision.capture()))
                 else:
                     await machine.handle(message)
 

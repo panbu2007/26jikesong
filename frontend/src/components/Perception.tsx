@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import {
   Aperture,
   Camera,
@@ -11,7 +10,7 @@ import {
   Sun,
   ScanFace,
 } from "lucide-react";
-import { cues, type Snapshot } from "../contracts";
+import { cues, type ClientMessage, type Snapshot } from "../contracts";
 import OledPreview from "./OledPreview";
 
 const hand = [
@@ -46,56 +45,23 @@ const fingers = [
   [17, 18, 19, 20],
 ];
 
-function CameraView({ state }: { state: Snapshot }) {
-  const [stream, setStream] = useState<MediaStream | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const generation = useRef(0);
-  const current = useRef<MediaStream | null>(null);
-  const video = useRef<HTMLVideoElement>(null);
+interface Props {
+  state: Snapshot;
+  online: boolean;
+  send: (message: ClientMessage) => boolean;
+}
+
+const vlmStatus: Record<string, string> = {
+  no_key: "未配置视觉 API", idle: "等待事件", analyzing: "识别中", ready: "已识别",
+  cooldown: "抽帧冷却中", waiting: "等待画面稳定", locked: "隐私锁定", unavailable: "识别暂不可用",
+};
+
+function CameraView({ state, online, send }: Props) {
   const locked = state.oled_state.privacy_lock;
-  const close = () => {
-    generation.current++;
-    current.current?.getTracks().forEach((track) => track.stop());
-    current.current = null;
-    setStream(null);
-    setBusy(false);
-  };
-  useEffect(() => {
-    if (locked) close();
-  }, [locked]);
-  useEffect(
-    () => () => {
-      generation.current++;
-      current.current?.getTracks().forEach((track) => track.stop());
-    },
-    [],
-  );
-  useEffect(() => {
-    if (video.current) video.current.srcObject = stream;
-  }, [stream]);
-  const toggle = async () => {
-    if (stream) {
-      close();
-      return;
-    }
-    const id = ++generation.current;
-    setError("");
-    setBusy(true);
-    try {
-      const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      if (id !== generation.current) {
-        media.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      current.current = media;
-      setStream(media);
-    } catch {
-      if (id === generation.current) setError("摄像头不可用");
-    } finally {
-      if (id === generation.current) setBusy(false);
-    }
-  };
+  const stream = online && state.camera_active && !locked;
+  const cameraLabel = state.camera_requested ? "关闭后端摄像头" : "打开后端摄像头";
+  const stability = state.hand_stability ?? 0;
+  const status = state.vlm_status ?? "no_key";
   return (
     <section className="panel perception">
       <header className="panel-head">
@@ -105,17 +71,18 @@ function CameraView({ state }: { state: Snapshot }) {
         </h2>
         <button
           className="icon-btn"
-          title={stream ? "关闭本地摄像头" : "打开本地摄像头"}
-          aria-label={stream ? "关闭本地摄像头" : "打开本地摄像头"}
-          disabled={locked || busy}
-          onClick={toggle}
+          title={cameraLabel}
+          aria-label={cameraLabel}
+          aria-pressed={!!state.camera_requested}
+          disabled={!online || (locked && !state.camera_requested)}
+          onClick={() => send({ type: "CAMERA_CONTROL", payload: { enabled: !state.camera_requested } })}
         >
-          {stream ? <CameraOff /> : <Camera />}
+          {state.camera_requested ? <CameraOff /> : <Camera />}
         </button>
       </header>
       <div className={"camera-grid " + (locked ? "locked" : "")}>
         {stream ? (
-          <video ref={video} muted autoPlay playsInline />
+          <img src="/api/camera/stream" alt="实时面部朝向与手部骨骼叠加画面" />
         ) : (
           !locked && (
             <svg viewBox="0 0 240 148" aria-label="模拟手部骨架示意">
@@ -145,14 +112,22 @@ function CameraView({ state }: { state: Snapshot }) {
         )}
         <span className="view-id">
           <Aperture size={11} />
-          {stream ? "CAM · 本地画面" : "CAM · 骨架示意"}
+          {locked ? "CAM · 隐私锁" : stream ? "CAM · 实时骨骼" : "CAM · 骨架示意"}
         </span>
         <span className="camera-corner c1" />
         <span className="camera-corner c2" />
         <span className="camera-corner c3" />
         <span className="camera-corner c4" />
         {locked && <span className="cam-alert">隐私锁定</span>}
-        <span className="cam-label">{error || (stream ? "摄像头已接入" : "模拟视窗")}</span>
+        <span className="cam-label">{locked ? "" : stream ? "实时画面" : state.camera_status === "unavailable"
+          ? "摄像头不可用 · 仿真中" : state.camera_status === "opening" ? "正在打开摄像头…" : "模拟视窗"}</span>
+      </div>
+      <div className="vision-metrics">
+        <label>2 秒手势稳定度 <progress max={1} value={stability} /> <b>{Math.round(stability * 100)}%</b></label>
+        <div><span>反射匹配 {Math.round((state.reflex_match_score ?? 0) * 100)}%</span>
+          <span role="status">{vlmStatus[status]}</span></div>
+        <button disabled={!stream || status === "no_key" || status === "analyzing" || status === "cooldown"}
+          onClick={() => send({ type: "SCENE_CAPTURE", payload: {} })}>立即远程抽帧识别</button>
       </div>
       <div className="channel-foot">
         <span>
@@ -165,11 +140,11 @@ function CameraView({ state }: { state: Snapshot }) {
   );
 }
 
-export default function Perception({ state }: { state: Snapshot }) {
+export default function Perception({ state, online, send }: Props) {
   const e = state.esp32;
   return (
     <div className="column">
-      <CameraView state={state} />
+      <CameraView state={state} online={online} send={send} />
       <section className="panel oled-panel">
         <header className="panel-head">
           <h2>

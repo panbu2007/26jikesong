@@ -26,4 +26,4 @@ class Settings(BaseModel):
     @classmethod
     def load(cls, env_path: Path = ROOT / ".env") -> "Settings":
         values = {**dotenv_values(env_path, encoding="utf-8-sig"), **os.environ}
-        return cls.model_validate({k: values[k] for k in cls.model_fields if k in values})
+        return cls.model_validate({k: values[k] for k in cls.model_fields if values.get(k) is not None})

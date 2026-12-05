@@ -44,6 +44,7 @@ Fraction = Annotated[float, Field(ge=0, le=1)]
 Lux = Annotated[int, Field(ge=0, le=1000)]
 Distance = Annotated[float, Field(ge=0)]
 Brain = Literal["FAST_BRAIN", "SLOW_BRAIN"]
+ReflexAction = Literal["PAUSE_MUTE", "NEXT_TRACK"]
 
 
 class SynapseEdge(Contract):
@@ -68,8 +69,10 @@ class GestureReflexItem(Contract):
     label: str
     pose_vector: list[float]
     requires_gaze: bool = True
-    action: Literal["PAUSE_MUTE", "NEXT_TRACK"]
+    action: ReflexAction
     learned_from_utterance: str
+    finger_shape: tuple[float, float, float, float] | None = None
+    lip_distance_range: tuple[float, float] | None = None
 
 
 class MemoryState(Contract):
@@ -157,6 +160,16 @@ class SystemStateSnapshot(MemoryState):
     dwell_seconds: float
     light_level: LightLevel
     gaze_active: bool = False
+    camera_requested: bool = False
+    camera_active: bool = False
+    camera_available: bool = False
+    camera_status: str = "off"
+    yaw_ratio: float | None = None
+    pitch_ratio: float | None = None
+    hand_stability: Fraction = 0
+    reflex_match_score: Fraction = 0
+    vlm_status: str = "no_key"
+    encoder_press_revision: int = 0
     esp32: Esp32Telemetry
     serial_connected: bool = False
     serial_port: str | None = None
@@ -256,6 +269,20 @@ class ModeSwitch(Contract):
     payload: ModePayload
 
 
+class CameraPayload(Contract):
+    enabled: bool = Field(strict=True)
+
+
+class CameraControl(Contract):
+    type: Literal["CAMERA_CONTROL"] = "CAMERA_CONTROL"
+    payload: CameraPayload
+
+
+class SceneCapture(Contract):
+    type: Literal["SCENE_CAPTURE"] = "SCENE_CAPTURE"
+    payload: EmptyPayload = Field(default_factory=EmptyPayload)
+
+
 class ResetPriors(Contract):
     type: Literal["RESET_PRIORS"] = "RESET_PRIORS"
     payload: EmptyPayload = Field(default_factory=EmptyPayload)
@@ -292,6 +319,6 @@ class BrainLog(Contract):
 
 
 ClientMessage = Annotated[MockInject | ModeSwitch | ResetPriors | SpectrumFrame | TrackEvent |
-                          UserUtterance, Field(discriminator="type")]
+                          UserUtterance | CameraControl | SceneCapture, Field(discriminator="type")]
 ServerMessage = Annotated[SnapshotMessage | AudioCommand | BrainLog, Field(discriminator="type")]
 client_adapter = TypeAdapter(ClientMessage)

@@ -11,6 +11,9 @@ dependencies = [
     "edge-tts>=7.4.2",
     "python-multipart>=0.0.34",
     "httpx>=0.28,<0.29",
+    "mediapipe==0.10.21",
+    "opencv-python-headless>=4.10,<4.12",
+    "numpy>=1.26,<2",
 ]
 
 [dependency-groups]
@@ -20,6 +23,8 @@ dev = [
 
 [tool.uv]
 package = false
+# The legacy solutions use core cv2 only. Install a single cv2 provider on the server.
+exclude-dependencies = ["opencv-contrib-python"]
 
 [tool.pytest.ini_options]
 pythonpath = [".."]
