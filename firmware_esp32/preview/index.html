@@ -50,6 +50,7 @@
 <button type="button" data-i="10">好</button>
 <button type="button" data-i="11">敬礼</button>
 <button type="button" data-i="12">嘘</button>
+<button type="button" data-i="13">待机</button>
 <!-- /buttons -->
   <button type="button" id="auto">循环</button>
   <button type="button" id="native" aria-pressed="false">原尺寸</button>
@@ -63,26 +64,26 @@
   <a id="poses">当前表情的关键姿势</a>
   <a id="concept" hidden>当前手势设定原图</a>
 </nav>
-<p class="hint">每 2.8 秒切换。点表情可单独循环播放，按 A 恢复轮播。数字键 1–9、0 可选择前十个表情。</p>
+<p class="hint">轮播时，待机播放 3.6 秒，其他表情播放 2.8 秒。点表情可单独循环，按 A 恢复轮播。数字键 1–9、0 可选择前十个表情。</p>
 <script>
 const FACES = [
 /* faces */
-  {"name": "idle", "label": "平静", "file": "idle.gif"},
-  {"name": "smile", "label": "笑", "file": "smile.gif"},
-  {"name": "angry", "label": "生气", "file": "angry.gif"},
-  {"name": "cry", "label": "哭", "file": "cry.gif"},
-  {"name": "pout", "label": "委屈", "file": "pout.gif"},
-  {"name": "surprise", "label": "惊讶", "file": "surprise.gif"},
-  {"name": "love", "label": "喜欢", "file": "love.gif"},
-  {"name": "dizzy", "label": "晕", "file": "dizzy.gif"},
-  {"name": "wink", "label": "眨眼", "file": "wink.gif"},
-  {"name": "shy", "label": "害羞", "file": "shy.gif"},
-  {"name": "ok", "label": "好", "file": "ok.gif"},
-  {"name": "salute", "label": "敬礼", "file": "salute.gif"},
-  {"name": "shush", "label": "嘘", "file": "shush.gif"}
+  {"name": "idle", "label": "平静", "file": "idle.gif", "holdMs": 2800},
+  {"name": "smile", "label": "笑", "file": "smile.gif", "holdMs": 2800},
+  {"name": "angry", "label": "生气", "file": "angry.gif", "holdMs": 2800},
+  {"name": "cry", "label": "哭", "file": "cry.gif", "holdMs": 2800},
+  {"name": "pout", "label": "委屈", "file": "pout.gif", "holdMs": 2800},
+  {"name": "surprise", "label": "惊讶", "file": "surprise.gif", "holdMs": 2800},
+  {"name": "love", "label": "喜欢", "file": "love.gif", "holdMs": 2800},
+  {"name": "dizzy", "label": "晕", "file": "dizzy.gif", "holdMs": 2800},
+  {"name": "wink", "label": "眨眼", "file": "wink.gif", "holdMs": 2800},
+  {"name": "shy", "label": "害羞", "file": "shy.gif", "holdMs": 2800},
+  {"name": "ok", "label": "好", "file": "ok.gif", "holdMs": 2800},
+  {"name": "salute", "label": "敬礼", "file": "salute.gif", "holdMs": 2800},
+  {"name": "shush", "label": "嘘", "file": "shush.gif", "holdMs": 2800},
+  {"name": "standby", "label": "待机", "file": "standby.gif", "holdMs": 3600}
 /* /faces */
 ];
-const HOLD = 2800;
 const img = document.getElementById("oled");
 const label = document.getElementById("label");
 const mode = document.getElementById("mode");
@@ -111,7 +112,7 @@ function show(i, fromAuto) {
 }
 function arm() {
   clearTimeout(timer);
-  if (!manual) timer = setTimeout(() => show(index + 1, true), HOLD);
+  if (!manual) timer = setTimeout(() => show(index + 1, true), FACES[index].holdMs);
 }
 document.querySelectorAll("button[data-i]").forEach((btn) => {
   btn.addEventListener("click", () => show(Number(btn.dataset.i), false));

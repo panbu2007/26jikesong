@@ -1,4 +1,4 @@
-"""Rebuild the ten expression animations from their registered drawings."""
+"""Rebuild the expression and standby animations from their registered drawings."""
 
 from animate_taffy_cels import GESTURES, KEYPOSES
 from animate_taffy_cels import redraw as redraw_cels
