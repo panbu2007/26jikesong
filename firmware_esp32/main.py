@@ -29,7 +29,8 @@ async def sample(sensors, oled):
             print(json.dumps(sensors.packet()))
             last_heartbeat = now
         for packet in sensors.events(now):
-            oled.state["vol"] = sensors.vol
+            if packet["event"] == "ENCODER_TURN":
+                oled.state["vol"] = sensors.vol
             print(json.dumps(packet))
         await asyncio.sleep_ms(5)
 
