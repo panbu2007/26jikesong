@@ -42,10 +42,13 @@
 <button type="button" data-i="7">晕</button>
 <button type="button" data-i="8">眨眼</button>
 <button type="button" data-i="9">害羞</button>
+<button type="button" data-i="10">好</button>
+<button type="button" data-i="11">敬礼</button>
+<button type="button" data-i="12">嘘</button>
 <!-- /buttons -->
   <button type="button" id="auto">循环</button>
 </div>
-<p class="hint">默认每 2.8 秒切换，和板上的 taffy_demo.py 一样。点一个表情会停住，点「循环」或按 A 恢复。数字键 1–9、0 对应上面的顺序。</p>
+<p class="hint">默认每 2.8 秒切换，和板上的 taffy_demo.py 一样。点一个表情会停住，点「循环」或按 A 恢复。数字键 1–9、0 是前十个，后面的手势用鼠标点。</p>
 <script>
 const FACES = [
 /* faces */
@@ -58,7 +61,10 @@ const FACES = [
   {name:"love",label:"喜欢",file:"love.gif"},
   {name:"dizzy",label:"晕",file:"dizzy.gif"},
   {name:"wink",label:"眨眼",file:"wink.gif"},
-  {name:"shy",label:"害羞",file:"shy.gif"}
+  {name:"shy",label:"害羞",file:"shy.gif"},
+  {name:"ok",label:"好",file:"ok.gif"},
+  {name:"salute",label:"敬礼",file:"salute.gif"},
+  {name:"shush",label:"嘘",file:"shush.gif"}
 /* /faces */
 ];
 const HOLD = 2800;

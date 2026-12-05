@@ -34,6 +34,13 @@ ALIASES.update({
     "晕乎": "dizzy",
     "圈圈": "dizzy",
     "默认": "idle",
+    "好的": "ok",
+    "OK": "ok",
+    "ok": "ok",
+    "收到": "salute",
+    "敬礼": "salute",
+    "安静": "shush",
+    "静音": "shush",
 })
 
 

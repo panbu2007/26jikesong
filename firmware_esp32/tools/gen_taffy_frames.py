@@ -6,6 +6,7 @@ fan emotes, drops the red caption, and keeps the hair and the face as
 
     python3 firmware_esp32/tools/gen_taffy_frames.py
 """
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -232,35 +233,307 @@ def shift(base, ox, oy):
     return out
 
 
+CLIPS = {
+    "smile": Path("/tmp/taffy_vid/clip_a.mov"),
+    "cry": Path("/tmp/taffy_vid/clip_b.mov"),
+}
+
+
+def _lum(r, g, b):
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def draw_ok(i):
+    """OK hand. Not a Taffy face."""
+    im = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(im)
+    oy = (0, -2, 0, 2)[i]
+    d.rounded_rectangle((28, 30 + oy, 104, 62 + oy), radius=16, fill=255)
+    for x, top in ((54, 4), (68, 2), (82, 6)):
+        d.rounded_rectangle((x, top + oy, x + 11, 40 + oy), radius=5, fill=255)
+    cx, cy = 40, 36 + oy
+    d.ellipse((cx - 18, cy - 16, cx + 18, cy + 16), fill=255)
+    d.ellipse((cx - 9, cy - 8, cx + 9, cy + 8), fill=0)
+    return im
+
+
+def draw_salute(i):
+    """Flat hand comes to rest on the brow. Not a Taffy face."""
+    im = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(im)
+    d.ellipse((6, 10, 102, 64), fill=255)
+    dx = (44, 26, 12, 0)[i]
+    d.rounded_rectangle((16 + dx, 6, 122 + dx, 30), radius=6, fill=0)
+    d.rounded_rectangle((20 + dx, 10, 118 + dx, 26), radius=4, fill=255)
+    d.polygon(
+        [
+            (106 + dx, 16),
+            (122 + dx, 14),
+            (114 + dx, 63),
+            (98 + dx, 60),
+        ],
+        fill=255,
+    )
+    d.ellipse((24, 36, 40, 50), fill=0)
+    d.ellipse((56, 36, 72, 50), fill=0)
+    d.arc((26, 46, 74, 62), 20, 160, fill=0, width=2)
+    return im
+
+
+def draw_shush(i):
+    """Short hair, finger on the lips. Pose only, not the reference photo."""
+    im = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(im)
+    d.polygon([(0, 48), (16, 36), (112, 36), (128, 48), (128, 64), (0, 64)], fill=255)
+    d.rounded_rectangle((12, 0, 116, 34), radius=20, fill=255)
+    d.rectangle((12, 18, 32, 50), fill=255)
+    d.rectangle((96, 18, 116, 50), fill=255)
+    d.ellipse((28, 14, 100, 50), fill=255)
+    d.rectangle((32, 40, 96, 58), fill=255)
+    d.ellipse((34, 18, 48, 30), fill=0)
+    d.ellipse((80, 18, 94, 30), fill=0)
+    # Tip stays beside the eyes. A nail keeps the bar from reading as a mouth.
+    # The other fingers sit low on one side, the way a hand comes up from below.
+    top = (30, 26, 22, 26)[i]
+    d.rounded_rectangle((56, top, 72, 66), radius=8, fill=0)
+    d.ellipse((59, top + 2, 69, top + 9), fill=255)
+    d.ellipse((30, 52, 58, 66), fill=0)
+    d.ellipse((18, 56, 38, 66), fill=0)
+    return im
+
+
+def gesture_frames(name):
+    draw = {"ok": draw_ok, "salute": draw_salute, "shush": draw_shush}[name]
+    return [draw(i) for i in range(4)]
+
+
+def _clean_frames(folder):
+    files = sorted(Path(folder).glob("f*.png"))
+    clean = []
+    for path in files:
+        im = Image.open(path).convert("RGB")
+        w, h = im.size
+        px = im.load()
+        bright = 0
+        for x in range(w):
+            for y in (0, 1, h - 1, h - 2):
+                r, g, b = px[x, y]
+                if r > 220 and g > 220 and b > 220:
+                    bright += 1
+        if bright > 40:
+            break
+        clean.append(path)
+    return clean
+
+
+def extract_clip(name):
+    src = CLIPS[name]
+    if not src.exists():
+        raise RuntimeError("missing recording %s" % src)
+    out = Path("/tmp/taffy_vid") / ("gen_" + name)
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("f*.png"):
+        old.unlink()
+    fps = "8" if name == "smile" else "6"
+    subprocess.check_call(
+        ["ffmpeg", "-y", "-i", str(src), "-vf", "fps=" + fps, str(out / "f%02d.png")],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    clean = _clean_frames(out)
+    if len(clean) < 4:
+        raise RuntimeError("%s recording has no clean frames" % name)
+    return clean
+
+
+def _sample(paths, count):
+    if len(paths) <= count:
+        return list(paths)
+    picked = []
+    for i in range(count):
+        picked.append(paths[int(round(i * (len(paths) - 1) / (count - 1)))])
+    return picked
+
+
+def _figure(path, kind):
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    px = im.load()
+    white = Image.new("L", (w, h), 0)
+    lines = Image.new("L", (w, h), 0)
+    wp, lp = white.load(), lines.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            level = _lum(r, g, b)
+            chrome = abs(r - g) < 14 and abs(g - b) < 14 and max(r, g, b) < 55
+            blue = b > 80 and b > r + 22 and b > g + 8
+            if chrome or blue:
+                continue
+            if kind == "cry" and y > 128 and level < 90:
+                continue
+            tear = kind == "cry" and b > r + 5 and g > r and 110 < level < 190 and y < 120
+            mouth = r > 150 and g < 115 and r > g + 35 and level < 150
+            dark = level < (72 if kind == "cry" else 96)
+            if tear or mouth or dark:
+                lp[x, y] = 255
+            elif level > (125 if kind == "cry" else 118) or r > g + (15 if kind == "cry" else 18):
+                wp[x, y] = 255
+    near = white.filter(ImageFilter.MaxFilter(3 if kind == "cry" else 5))
+    np = near.load()
+    for y in range(h):
+        for x in range(w):
+            if lp[x, y] and not np[x, y]:
+                lp[x, y] = 0
+            elif lp[x, y]:
+                wp[x, y] = 0
+    bbox = white.getbbox()
+    if not bbox:
+        raise RuntimeError("empty %s" % path)
+    x0, y0, x1, y1 = bbox
+    if kind == "cry":
+        y1 = y0 + int((y1 - y0) * 0.82)
+    crop = white.crop((x0, y0, x1 + 1, y1 + 1))
+    cw, ch = crop.size
+    scale = min(122 / cw, 60 / ch)
+    nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
+    if kind == "smile":
+        src = crop.load()
+        bw = Image.new("L", (nw, nh), 0)
+        bp = bw.load()
+        for oy in range(nh):
+            sy0 = int(oy / scale)
+            sy1 = min(ch, max(sy0 + 1, int((oy + 1) / scale)))
+            for ox in range(nw):
+                sx0 = int(ox / scale)
+                sx1 = min(cw, max(sx0 + 1, int((ox + 1) / scale)))
+                area = wn = ln = 0
+                for yy in range(sy0, sy1):
+                    for xx in range(sx0, sx1):
+                        area += 1
+                        if src[xx, yy]:
+                            wn += 1
+                        else:
+                            # punched lines are 0 inside the crop; count dark cells
+                            # that sit inside the original line mask via the inverse:
+                            # a 0 pixel inside the bbox is a line if any neighbor was white
+                            pass
+                # re-read lines from the punched white image: 0 can be bg or line.
+                # Smile uses the pre-punch masks instead. Fall through below.
+                if area and (area - wn) * 100 >= area * 18 and wn * 100 < area * 92:
+                    bp[ox, oy] = 0
+                elif area and wn * 100 >= area * 42:
+                    bp[ox, oy] = 255
+        # The block above treats every black pixel as a line, including background.
+        # Rebuild smile from the unpunched masks so the blue margin stays off.
+        return _smile_scaled(path)
+    small = crop.resize((nw, nh), Image.Resampling.BOX)
+    bw = small.point(lambda v: 255 if v >= 160 else 0)
+    canvas = Image.new("L", (W, H), 0)
+    canvas.paste(bw, ((W - nw) // 2, (H - nh) // 2))
+    return canvas
+
+
+def _smile_scaled(path):
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    px = im.load()
+    white = Image.new("L", (w, h), 0)
+    lines = Image.new("L", (w, h), 0)
+    wp, lp = white.load(), lines.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            level = _lum(r, g, b)
+            chrome = abs(r - g) < 14 and abs(g - b) < 14 and max(r, g, b) < 55
+            blue = b > 80 and b > r + 22 and b > g + 8
+            if chrome or blue:
+                continue
+            if level < 100 or (r > 150 and g < 120 and r > g + 30):
+                lp[x, y] = 255
+            elif level >= 130:
+                wp[x, y] = 255
+    near = white.filter(ImageFilter.MaxFilter(3))
+    np = near.load()
+    xs, ys = [], []
+    for y in range(h):
+        for x in range(w):
+            if lp[x, y] and not np[x, y]:
+                lp[x, y] = 0
+            if wp[x, y] or lp[x, y]:
+                xs.append(x)
+                ys.append(y)
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    cw, ch = x1 - x0 + 1, y1 - y0 + 1
+    scale = min(122 / cw, 60 / ch)
+    nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
+    bw = Image.new("L", (nw, nh), 0)
+    bp = bw.load()
+    for oy in range(nh):
+        sy0 = y0 + int(oy / scale)
+        sy1 = min(y1 + 1, y0 + max(1, int((oy + 1) / scale)))
+        for ox in range(nw):
+            sx0 = x0 + int(ox / scale)
+            sx1 = min(x1 + 1, x0 + max(1, int((ox + 1) / scale)))
+            area = wn = ln = 0
+            for yy in range(sy0, sy1):
+                for xx in range(sx0, sx1):
+                    area += 1
+                    if wp[xx, yy]:
+                        wn += 1
+                    if lp[xx, yy]:
+                        ln += 1
+            if area and ln * 100 >= area * 6:
+                bp[ox, oy] = 0
+            elif area and wn * 100 >= area * 40:
+                bp[ox, oy] = 255
+    canvas = Image.new("L", (W, H), 0)
+    canvas.paste(bw, ((W - nw) // 2, (H - nh) // 2))
+    return canvas
+
+
+def clip_frames(name):
+    count = 4 if name == "smile" else 8
+    paths = _sample(extract_clip(name), count)
+    if name == "smile":
+        return [_smile_scaled(path) for path in paths]
+    return [_figure(path, "cry") for path in paths]
+
+
+def _pack(name, image):
+    frame = Frame(image)
+    raw = frame.to_vlsb()
+    pix = image.load()
+    lit = 0
+    for y in range(H):
+        for x in range(W):
+            if pix[x, y]:
+                lit += 1
+    if not 800 < lit < 7200:
+        raise RuntimeError("%s has %d lit pixels" % (name, lit))
+    check = 0
+    for y in range(H):
+        page = (y // 8) * W
+        bit = 1 << (y % 8)
+        for x in range(W):
+            on = 1 if raw[page + x] & bit else 0
+            if on != (1 if pix[x, y] else 0):
+                check += 1
+    if check:
+        raise RuntimeError("vlsb mismatch %d" % check)
+    return frame
+
+
 def render_expression(name):
-    path = fetch(SOURCES[name])
-    base = convert(path, gray_title=(name == "dizzy"))
-    frames = []
-    for ox, oy in SHIFTS[name]:
-        image = shift(base, ox, oy)
-        frame = Frame(image)
-        raw = frame.to_vlsb()
-        pix = image.load()
-        lit = 0
-        for y in range(H):
-            for x in range(W):
-                if pix[x, y]:
-                    lit += 1
-        if not 1200 < lit < 6500:
-            raise RuntimeError("%s has %d lit pixels" % (name, lit))
-        check = 0
-        pix = image.load()
-        for y in range(H):
-            page = (y // 8) * W
-            bit = 1 << (y % 8)
-            for x in range(W):
-                on = 1 if raw[page + x] & bit else 0
-                if on != (1 if pix[x, y] else 0):
-                    check += 1
-        if check:
-            raise RuntimeError("vlsb mismatch %d" % check)
-        frames.append(frame)
-    return frames
+    if name in ("ok", "salute", "shush"):
+        images = gesture_frames(name)
+    elif name in CLIPS:
+        images = clip_frames(name)
+    else:
+        path = fetch(SOURCES[name])
+        base = convert(path, gray_title=(name == "dizzy"))
+        images = [shift(base, ox, oy) for ox, oy in SHIFTS[name]]
+    return [_pack(name, image) for image in images]
 
 
 def load_font(size):

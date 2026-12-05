@@ -14,13 +14,16 @@ EXPRESSIONS = (
     ("idle", "平静", 4, 160, True),
     ("smile", "笑", 4, 140, True),
     ("angry", "生气", 4, 110, True),
-    ("cry", "哭", 4, 150, True),
+    ("cry", "哭", 8, 120, True),
     ("pout", "委屈", 4, 160, True),
     ("surprise", "惊讶", 4, 130, True),
     ("love", "喜欢", 4, 150, True),
     ("dizzy", "晕", 4, 120, True),
     ("wink", "眨眼", 4, 150, True),
     ("shy", "害羞", 4, 160, True),
+    ("ok", "好", 4, 140, True),
+    ("salute", "敬礼", 4, 150, True),
+    ("shush", "嘘", 4, 160, True),
 )
 
 
