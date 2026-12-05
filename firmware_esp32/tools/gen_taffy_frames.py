@@ -1,802 +1,245 @@
-"""Turn Taffy reference stickers into 128x64 monochrome frames.
+"""Pack the editable native PNGs into the ESP32 blob and matching GIF previews.
 
-The color PNGs stay out of the repo. This script downloads the public
-fan emotes, drops the red caption, and keeps the hair and the face as
-1-bit blocks the OLED can blit. Run from anywhere:
-
-    python3 firmware_esp32/tools/gen_taffy_frames.py
+Run as-is to keep hand edits. Pass --redraw to recreate the PNGs from the
+registered pose sheets first. Both work offline.
 """
-import subprocess
-import sys
-import urllib.parse
-import urllib.request
-from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+import argparse
+import json
+import sys
+from bisect import bisect_right
+from html import escape
+from itertools import accumulate
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageSequence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import taffy_catalog as catalog  # noqa: E402
+import taffy_catalog as catalog
 
-W, H = catalog.WIDTH, catalog.HEIGHT
-OUT = ROOT / "taffy_frames.bin"
+ART = ROOT / "art" / "taffy"
 PREVIEW = ROOT / "preview"
-CACHE = Path("/tmp/taffy_ref")
-SRC = "https://raw.githubusercontent.com/Small-tailqwq/2stabApe-emoji-for-waline/master/"
-
-# Expression name -> sticker filename stem. Captions are stripped at convert time.
-SOURCES = {
-    "idle": "白白喵",
-    "smile": "哈哈哈",
-    "angry": "愤怒",
-    "cry": "呜呜呜",
-    "pout": "尴尬",
-    "surprise": "震惊",
-    "love": "星星眼",
-    "dizzy": "晕了",
-    "wink": "嘻嘻喵",
-    "shy": "好热",
-}
-
-# One-pixel bob. The head is centered with a spare pixel so this does not clip.
-SHIFTS = {
-    "idle": ((0, 0), (0, 1), (0, 0), (0, -1)),
-    "smile": ((0, 0), (0, -1), (0, 0), (0, 1)),
-    "angry": ((-1, 0), (1, 0), (-1, 0), (1, 1)),
-    "cry": ((0, 0), (0, 1), (0, 2), (0, 1)),
-    "pout": ((0, 0), (0, 1), (0, 0), (0, -1)),
-    "surprise": ((0, -1), (0, 0), (0, -1), (0, 0)),
-    "love": ((0, 0), (0, -1), (0, 0), (0, 1)),
-    "dizzy": ((-1, 0), (1, 0), (1, 1), (-1, 0)),
-    "wink": ((0, 0), (0, 0), (0, 1), (0, 0)),
-    "shy": ((0, 0), (1, 0), (0, 1), (-1, 0)),
-}
-
-
-class Frame:
-    def __init__(self, image):
-        self._image = image
-
-    def image(self):
-        return self._image
-
-    def to_vlsb(self):
-        raw = bytearray(W * H // 8)
-        pix = self._image.load()
-        for y in range(H):
-            page = (y // 8) * W
-            bit = 1 << (y % 8)
-            for x in range(W):
-                if pix[x, y]:
-                    raw[page + x] |= bit
-        return raw
-
-
-def loose_red(r, g, b):
-    return r > 165 and r > g + 35 and g < 175
-
-
-def strict_red(r, g, b):
-    return r > 210 and g < 120 and (r - g) > 90 and b < 170
-
-
-def is_gray(r, g, b):
-    return abs(r - g) < 18 and abs(g - b) < 18 and 20 < max(r, g, b) < 170
-
-
-def fetch(stem):
-    CACHE.mkdir(parents=True, exist_ok=True)
-    dest = CACHE / ("%s.png" % stem)
-    if dest.exists() and dest.stat().st_size > 1000:
-        return dest
-    path = urllib.parse.quote("永雏塔菲/永雏塔菲_%s.png" % stem)
-    req = urllib.request.Request(SRC + path, headers={"User-Agent": "taffy-oled"})
-    dest.write_bytes(urllib.request.urlopen(req, timeout=40).read())
-    return dest
-
-
-def erase_gray_title(im):
-    """晕了 uses gray ink. Red-caption removal never sees it."""
-    im = im.copy()
-    w, h = im.size
-    px = im.load()
-    seed = Image.new("L", (w, h), 0)
-    sp = seed.load()
-    for y in range(int(h * 0.42)):
-        for x in range(w):
-            r, g, b, a = px[x, y]
-            if a > 80 and is_gray(r, g, b):
-                sp[x, y] = 255
-    near = seed.filter(ImageFilter.MaxFilter(5))
-    np = near.load()
-    for y in range(int(h * 0.46)):
-        for x in range(w):
-            r, g, b, a = px[x, y]
-            if a < 80:
-                continue
-            if sp[x, y] or (np[x, y] and min(r, g, b) > 245):
-                px[x, y] = (0, 0, 0, 0)
-    return im
-
-
-def head_top(im, red_fn, dark_min=6, red_max=18):
-    w, h = im.size
-    px = im.load()
-    for y in range(h):
-        opaque = red = dark = 0
-        for x in range(w):
-            r, g, b, a = px[x, y]
-            if a < 80:
-                continue
-            opaque += 1
-            if red_fn(r, g, b):
-                red += 1
-            lum = 0.299 * r + 0.587 * g + 0.114 * b
-            if lum < 95 and not is_gray(r, g, b):
-                dark += 1
-        if opaque > 50 and red < red_max and dark >= dark_min:
-            return max(0, y - 2)
-    return int(h * 0.28)
-
-
-def drop_specks(white):
-    """Remove the caption stroke and other flecks that are not the head."""
-    w, h = white.size
-    p = white.load()
-    seen = bytearray(w * h)
-    comps = []
-    for y in range(h):
-        for x in range(w):
-            i = y * w + x
-            if seen[i] or p[x, y] == 0:
-                continue
-            stack = [(x, y)]
-            seen[i] = 1
-            comp = []
-            while stack:
-                cx, cy = stack.pop()
-                comp.append((cx, cy))
-                for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
-                    if nx < 0 or ny < 0 or nx >= w or ny >= h:
-                        continue
-                    j = ny * w + nx
-                    if seen[j] or p[nx, ny] == 0:
-                        continue
-                    seen[j] = 1
-                    stack.append((nx, ny))
-            comps.append(comp)
-    if not comps:
-        return white
-    main = max(comps, key=len)
-    main_top = min(y for _x, y in main)
-    for comp in comps:
-        if comp is main:
-            continue
-        bottom = max(y for _x, y in comp)
-        if len(comp) < 40 or bottom <= main_top + 6:
-            for x, y in comp:
-                p[x, y] = 0
-    return white
-
-
-def convert(path, gray_title=False):
-    im = Image.open(path).convert("RGBA")
-    if gray_title:
-        im = erase_gray_title(im)
-    w, h = im.size
-    top = head_top(im, loose_red)
-    # A loose red test never clears on some pink stickers, so the crop
-    # falls through to the feet. Strict red finds the hairline instead.
-    if top > int(h * 0.45):
-        top = head_top(im, strict_red, dark_min=8, red_max=14)
-    px = im.load()
-    white = Image.new("L", (w, h), 0)
-    lines = Image.new("L", (w, h), 0)
-    wp, lp = white.load(), lines.load()
-    bottom = min(h - 1, top + int((h - top) * 0.82))
-    for y in range(top, bottom):
-        for x in range(w):
-            r, g, b, a = px[x, y]
-            if a < 80:
-                continue
-            lum = 0.299 * r + 0.587 * g + 0.114 * b
-            rel = (y - top) / max(1, bottom - top)
-            mouth = rel > 0.42 and r > 170 and r > g + 30 and g < 150
-            if mouth or lum < 98:
-                lp[x, y] = 255
-            else:
-                wp[x, y] = 255
-    lines = lines.filter(ImageFilter.MaxFilter(3))
-    lp = lines.load()
-    for y in range(h):
-        for x in range(w):
-            if lp[x, y]:
-                wp[x, y] = 0
-    white = drop_specks(white)
-    bbox = white.getbbox()
-    if not bbox:
-        raise RuntimeError("empty portrait %s" % path)
-    crop = white.crop(bbox)
-    cw, ch = crop.size
-    scale = min(122 / cw, 60 / ch)
-    nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
-    small = crop.resize((nw, nh), Image.Resampling.BOX)
-    bw = small.point(lambda v: 255 if v >= 90 else 0).convert("L")
-    canvas = Image.new("L", (W, H), 0)
-    canvas.paste(bw, ((W - nw) // 2, (H - nh) // 2))
-    return canvas
-
-
-def shift(base, ox, oy):
-    out = Image.new("L", (W, H), 0)
-    out.paste(base, (ox, oy))
-    return out
-
-
-CLIPS = {
-    "smile": Path("/tmp/taffy_vid/clip_a.mov"),
-    "cry": Path("/tmp/taffy_vid/clip_b.mov"),
-}
-
-
-def _lum(r, g, b):
-    return 0.299 * r + 0.587 * g + 0.114 * b
-
-
-EMOJI_URL = {
-    "ok": "https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji@15.0.0/color/618x618/1F44C.png",
-    "salute": "https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji@15.0.0/color/618x618/1FAE1.png",
-}
-# Clear still of the Donk shut-up pose (bob, finger on the lips, white jersey).
-DONK_URL = "https://gengtu.net/i/memes/54/f1/5a/de/54f15ade12c17a69cb4f4f289e062d7f.jpeg"
-REF = Path("/tmp/taffy_refemoji")
-_GESTURE_BASE = {}
-
-
-def fetch_ref(url, name):
-    REF.mkdir(parents=True, exist_ok=True)
-    dest = REF / name
-    if dest.exists() and dest.stat().st_size > 1000:
-        return dest
-    req = urllib.request.Request(url, headers={"User-Agent": "taffy-oled"})
-    dest.write_bytes(urllib.request.urlopen(req, timeout=40).read())
-    return dest
-
-
-def _down_masks(white, lines, line_frac):
-    """Keep a cell black when the ink covers it, so eyes and mouths stay sharp."""
-    w, h = white.size
-    wp, lp = white.load(), lines.load()
-    xs, ys = [], []
-    for y in range(h):
-        for x in range(w):
-            if wp[x, y] or lp[x, y]:
-                xs.append(x)
-                ys.append(y)
-    if not xs:
-        return Image.new("L", (W, H), 0)
-    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-    cw, ch = x1 - x0 + 1, y1 - y0 + 1
-    scale = min(122 / cw, 60 / ch)
-    nw = max(1, int(round(cw * scale)))
-    nh = max(1, int(round(ch * scale)))
-    bw = Image.new("L", (nw, nh), 0)
-    bp = bw.load()
-    for oy in range(nh):
-        sy0 = y0 + int(oy / scale)
-        sy1 = min(y1 + 1, y0 + max(1, int((oy + 1) / scale)))
-        for ox in range(nw):
-            sx0 = x0 + int(ox / scale)
-            sx1 = min(x1 + 1, x0 + max(1, int((ox + 1) / scale)))
-            area = wn = ln = 0
-            for yy in range(sy0, sy1):
-                for xx in range(sx0, sx1):
-                    area += 1
-                    if wp[xx, yy]:
-                        wn += 1
-                    if lp[xx, yy]:
-                        ln += 1
-            if area and ln * 100 >= area * line_frac:
-                bp[ox, oy] = 0
-            elif area and wn * 100 >= area * 40:
-                bp[ox, oy] = 255
-    canvas = Image.new("L", (W, H), 0)
-    canvas.paste(bw, ((W - nw) // 2, (H - nh) // 2))
-    return canvas
-
-
-def emoji_oled(path):
-    """Yellow emoji fill becomes white. The black outline stays, so it still reads."""
-    im = Image.open(path).convert("RGBA")
-    w, h = im.size
-    px = im.load()
-    white = Image.new("L", (w, h), 0)
-    lines = Image.new("L", (w, h), 0)
-    wp, lp = white.load(), lines.load()
-    for y in range(h):
-        for x in range(w):
-            r, g, b, a = px[x, y]
-            if a < 40:
-                continue
-            if g > r + 30 and g > b + 20 and g > 80:
-                continue
-            level = _lum(r, g, b)
-            if level < 70:
-                lp[x, y] = 255
-            else:
-                wp[x, y] = 255
-    lines = lines.filter(ImageFilter.MaxFilter(3))
-    return _down_masks(white, lines, 6)
-
-
-def _drop_specks(image, min_white, min_black):
-    w, h = image.size
-    p = image.load()
-
-    def components(val):
-        seen = bytearray(w * h)
-        found = []
-        for y in range(h):
-            for x in range(w):
-                i = y * w + x
-                if seen[i] or p[x, y] != val:
-                    continue
-                stack = [(x, y)]
-                seen[i] = 1
-                comp = []
-                while stack:
-                    cx, cy = stack.pop()
-                    comp.append((cx, cy))
-                    for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
-                        if nx < 0 or ny < 0 or nx >= w or ny >= h:
-                            continue
-                        j = ny * w + nx
-                        if seen[j] or p[nx, ny] != val:
-                            continue
-                        seen[j] = 1
-                        stack.append((nx, ny))
-                found.append(comp)
-        return found
-
-    whites = components(255)
-    if whites:
-        main = max(whites, key=len)
-        for comp in whites:
-            if comp is not main and len(comp) < min_white:
-                for x, y in comp:
-                    p[x, y] = 0
-    blacks = components(0)
-    if blacks:
-        outside = max(blacks, key=len)
-        for comp in blacks:
-            if comp is not outside and len(comp) < min_black:
-                for x, y in comp:
-                    p[x, y] = 255
-    return image
-
-
-def _components(image, want):
-    width, height = image.size
-    pix = image.load()
-    seen = bytearray(width * height)
-    groups = []
-    for y in range(height):
-        for x in range(width):
-            start = y * width + x
-            if seen[start] or pix[x, y] != want:
-                continue
-            stack = [(x, y)]
-            seen[start] = 1
-            group = []
-            while stack:
-                cx, cy = stack.pop()
-                group.append((cx, cy))
-                for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
-                    if nx < 0 or ny < 0 or nx >= width or ny >= height:
-                        continue
-                    j = ny * width + nx
-                    if seen[j] or pix[nx, ny] != want:
-                        continue
-                    seen[j] = 1
-                    stack.append((nx, ny))
-            groups.append(group)
-    return groups
-
-
-def _paste_oled(white, lines, line_frac, fill_frac):
-    width, height = white.size
-    wp, lp = white.load(), lines.load()
-    xs = []
-    ys = []
-    for y in range(height):
-        for x in range(width):
-            if wp[x, y] or lp[x, y]:
-                xs.append(x)
-                ys.append(y)
-    if not xs:
-        raise RuntimeError("empty face")
-    x0, x1 = min(xs), max(xs) + 1
-    y0, y1 = min(ys), max(ys) + 1
-    cw, ch = x1 - x0, y1 - y0
-    scale = min(122 / cw, 60 / ch)
-    nw = max(1, int(cw * scale))
-    nh = max(1, int(ch * scale))
-    canvas = Image.new("L", (W, H), 0)
-    out = canvas.load()
-    ox = (W - nw) // 2
-    oy = (H - nh) // 2
-    for y in range(nh):
-        sy0 = y0 + int(y / scale)
-        sy1 = max(sy0 + 1, min(y1, y0 + int((y + 1) / scale)))
-        for x in range(nw):
-            sx0 = x0 + int(x / scale)
-            sx1 = max(sx0 + 1, min(x1, x0 + int((x + 1) / scale)))
-            area = ink = fill = 0
-            for yy in range(sy0, sy1):
-                for xx in range(sx0, sx1):
-                    area += 1
-                    if lp[xx, yy]:
-                        ink += 1
-                    elif wp[xx, yy]:
-                        fill += 1
-            if area and ink * 100 >= area * line_frac:
-                continue
-            if area and fill * 100 >= area * fill_frac:
-                out[ox + x, oy + y] = 255
-    return canvas
-
-
-def donk_oled(path):
-    """Face of the large Donk shut-up still. Eyes and the finger stay as dark blocks."""
-    src = Image.open(path).convert("RGB")
-    sw, sh = src.size
-    # Box measured on the 1206x986 still: brow through the hand, bob included.
-    im = src.crop((
-        int(470 * sw / 1206),
-        int(180 * sh / 986),
-        int(820 * sw / 1206),
-        int(650 * sh / 986),
-    ))
-    w, h = im.size
-    px = im.load()
-    levels = Image.new("L", (w, h))
-    lv = levels.load()
-    for y in range(h):
-        for x in range(w):
-            lv[x, y] = int(_lum(*px[x, y]))
-    blur = levels.filter(ImageFilter.GaussianBlur(5)).load()
-    bg = bytearray(w * h)
-    stack = []
-    for x in range(w):
-        stack.append((x, 0))
-        stack.append((x, h - 1))
-    for y in range(h):
-        stack.append((0, y))
-        stack.append((w - 1, y))
-    while stack:
-        x, y = stack.pop()
-        if x < 0 or y < 0 or x >= w or y >= h:
-            continue
-        i = y * w + x
-        if bg[i]:
-            continue
-        r, g, b = px[x, y]
-        if not (lv[x, y] > 200 and abs(r - g) < 24 and abs(g - b) < 24):
-            continue
-        bg[i] = 1
-        stack.extend(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
-    white = Image.new("L", (w, h), 0)
-    lines = Image.new("L", (w, h), 0)
-    wp, ln = white.load(), lines.load()
-    for y in range(h):
-        for x in range(w):
-            if bg[y * w + x]:
-                continue
-            wp[x, y] = 255
-            if lv[x, y] + 12 < blur[x, y]:
-                ln[x, y] = 255
-    lines = lines.filter(ImageFilter.MaxFilter(3))
-    inner = white.filter(ImageFilter.MinFilter(7)).load()
-    lp = lines.load()
-    for y in range(h):
-        for x in range(w):
-            if lp[x, y] and not inner[x, y]:
-                lp[x, y] = 0
-            elif lp[x, y]:
-                wp[x, y] = 0
-    for group in _components(lines, 255):
-        if len(group) < 20:
-            for x, y in group:
-                lp[x, y] = 0
-                wp[x, y] = 255
-    return _paste_oled(white, lines, 8, 38)
-
-
-def gesture_base(name):
-    if name not in _GESTURE_BASE:
-        if name == "shush":
-            _GESTURE_BASE[name] = donk_oled(fetch_ref(DONK_URL, "donk_clear.jpeg"))
-        else:
-            _GESTURE_BASE[name] = emoji_oled(fetch_ref(EMOJI_URL[name], name + ".png"))
-    return _GESTURE_BASE[name]
-
-
-def draw_ok(i):
-    return shift(gesture_base("ok"), 0, (0, -1, 0, 1)[i])
-
-
-def draw_salute(i):
-    return shift(gesture_base("salute"), 0, (0, -1, 0, 1)[i])
-
-
-def draw_shush(i):
-    return shift(gesture_base("shush"), 0, (0, -1, 0, 1)[i])
-
-
-def gesture_frames(name):
-    draw = {"ok": draw_ok, "salute": draw_salute, "shush": draw_shush}[name]
-    return [draw(i) for i in range(4)]
-
-
-def _clean_frames(folder):
-    files = sorted(Path(folder).glob("f*.png"))
-    clean = []
-    for path in files:
-        im = Image.open(path).convert("RGB")
-        w, h = im.size
-        px = im.load()
-        bright = 0
-        for x in range(w):
-            for y in (0, 1, h - 1, h - 2):
-                r, g, b = px[x, y]
-                if r > 220 and g > 220 and b > 220:
-                    bright += 1
-        if bright > 40:
-            break
-        clean.append(path)
-    return clean
-
-
-def extract_clip(name):
-    src = CLIPS[name]
-    if not src.exists():
-        raise RuntimeError("missing recording %s" % src)
-    out = Path("/tmp/taffy_vid") / ("gen_" + name)
-    out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob("f*.png"):
-        old.unlink()
-    fps = "8" if name == "smile" else "6"
-    subprocess.check_call(
-        ["ffmpeg", "-y", "-i", str(src), "-vf", "fps=" + fps, str(out / "f%02d.png")],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    clean = _clean_frames(out)
-    if len(clean) < 4:
-        raise RuntimeError("%s recording has no clean frames" % name)
-    return clean
-
-
-def _sample(paths, count):
-    if len(paths) <= count:
-        return list(paths)
-    picked = []
-    for i in range(count):
-        picked.append(paths[int(round(i * (len(paths) - 1) / (count - 1)))])
-    return picked
-
-
-def _clip_face(path, kind):
-    """Keep the recording's dark lines. Eyes and the mouth are thickened on their own."""
-    im = Image.open(path).convert("RGB")
-    w, h = im.size
-    px = im.load()
-    levels = Image.new("L", (w, h))
-    lv = levels.load()
-    for y in range(h):
-        for x in range(w):
-            lv[x, y] = int(_lum(*px[x, y]))
-    blur = levels.filter(ImageFilter.GaussianBlur(3)).load()
-    white = Image.new("L", (w, h), 0)
-    lines = Image.new("L", (w, h), 0)
-    wp, ln = white.load(), lines.load()
-    delta = 16 if kind == "smile" else 14
-    for y in range(h):
-        for x in range(w):
-            r, g, b = px[x, y]
-            level = lv[x, y]
-            if kind == "smile":
-                if (b > 80 and b > r + 18) or max(r, g, b) < 40:
-                    continue
-            elif max(r, g, b) < 40 or (y > 130 and level < 115):
-                continue
-            if level > 105 or r > g + 12:
-                wp[x, y] = 255
-            if level + delta < blur[x, y] and max(r, g, b) > 28:
-                ln[x, y] = 255
-    groups = _components(white, 255)
-    if not groups:
-        raise RuntimeError("empty %s" % path)
-    main = max(groups, key=len)
-    keep = set(main)
-    for y in range(h):
-        for x in range(w):
-            if wp[x, y] and (x, y) not in keep:
-                wp[x, y] = 0
-                ln[x, y] = 0
-    near = white.filter(ImageFilter.MaxFilter(5)).load()
-    for y in range(h):
-        for x in range(w):
-            if ln[x, y] and not near[x, y]:
-                ln[x, y] = 0
-    my0 = min(y for _, y in main)
-    my1 = max(y for _, y in main)
-    span = max(1, my1 - my0)
-    hair = Image.new("L", (w, h), 0)
-    eyes = Image.new("L", (w, h), 0)
-    mouth = Image.new("L", (w, h), 0)
-    hp, ep, mp = hair.load(), eyes.load(), mouth.load()
-    for y in range(h):
-        rel = (y - my0) / span
-        for x in range(w):
-            if not ln[x, y]:
-                continue
-            if kind == "smile":
-                band = hp if rel < 0.55 else ep if rel < 0.72 else mp
-            else:
-                band = hp if rel < 0.48 else ep if rel < 0.70 else mp if rel < 0.86 else None
-            if band is not None:
-                band[x, y] = 255
-    hair = hair.filter(ImageFilter.MaxFilter(3))
-    eyes = eyes.filter(ImageFilter.MaxFilter(7 if kind == "smile" else 5))
-    mouth = mouth.filter(ImageFilter.MaxFilter(3 if kind == "smile" else 5))
-    thick = Image.new("L", (w, h), 0)
-    tp = thick.load()
-    hp, ep, mp = hair.load(), eyes.load(), mouth.load()
-    for y in range(h):
-        for x in range(w):
-            r, g, b = px[x, y]
-            tooth = kind == "smile" and mp[x, y] and _lum(r, g, b) > 168 and r > 160 and g > 140
-            if hp[x, y] or ep[x, y] or (mp[x, y] and not tooth):
-                tp[x, y] = 255
-                wp[x, y] = 0
-            elif tooth:
-                wp[x, y] = 255
-    for group in _components(thick, 255):
-        if len(group) < 12:
-            for x, y in group:
-                tp[x, y] = 0
-    return _paste_oled(white, thick, 7, 40)
-
-
-def clip_frames(name):
-    count = 4 if name == "smile" else 8
-    paths = _sample(extract_clip(name), count)
-    return [_clip_face(path, name) for path in paths]
-
-
-def _pack(name, image):
-    frame = Frame(image)
-    raw = frame.to_vlsb()
-    pix = image.load()
-    lit = 0
-    for y in range(H):
-        for x in range(W):
-            if pix[x, y]:
-                lit += 1
-    if not 500 < lit < 7200:
-        raise RuntimeError("%s has %d lit pixels" % (name, lit))
-    check = 0
-    for y in range(H):
-        page = (y // 8) * W
+SIZE = (catalog.WIDTH, catalog.HEIGHT)
+GESTURES = ("ok", "salute", "shush")
+LABELS = {item[0]: item[1] for item in catalog.EXPRESSIONS}
+
+
+def read_frames(name, count):
+    folder = ART / "frames" / name
+    paths = [folder / f"{i:02}.png" for i in range(count)]
+    if sorted(folder.glob("*.png")) != paths:
+        raise ValueError(f"{folder} needs frames 00.png through {count - 1:02}.png")
+    images = []
+    for path in paths:
+        with Image.open(path) as source:
+            if source.size != SIZE:
+                raise ValueError(f"{path} must be 128×64")
+            rgba = source.convert("RGBA")
+            rgb = Image.new("RGB", SIZE)
+            rgb.paste(rgba, mask=rgba.getchannel("A"))
+            mono = rgb.convert("1", dither=Image.Dither.NONE)
+            if ImageChops.difference(rgb, mono.convert("RGB")).getbbox():
+                raise ValueError(f"{path} contains colors outside the one-bit palette")
+            if mono.getextrema() != (0, 255):
+                raise ValueError(f"{path} contains no visible portrait")
+            images.append(mono)
+    return images
+
+
+def pack_vlsb(im):
+    pixels = im.load()
+    raw = bytearray(catalog.FRAME_BYTES)
+    for y in range(catalog.HEIGHT):
+        page = (y // 8) * catalog.WIDTH
         bit = 1 << (y % 8)
-        for x in range(W):
-            on = 1 if raw[page + x] & bit else 0
-            if on != (1 if pix[x, y] else 0):
-                check += 1
-    if check:
-        raise RuntimeError("vlsb mismatch %d" % check)
-    return frame
+        for x in range(catalog.WIDTH):
+            if pixels[x, y]:
+                raw[page + x] |= bit
+    return raw
 
 
-def render_expression(name):
-    if name in ("ok", "salute", "shush"):
-        images = gesture_frames(name)
-    elif name in CLIPS:
-        images = clip_frames(name)
-    else:
-        path = fetch(SOURCES[name])
-        base = convert(path, gray_title=(name == "dizzy"))
-        images = [shift(base, ox, oy) for ox, oy in SHIFTS[name]]
-    return [_pack(name, image) for image in images]
-
-
-def load_font(size):
-    for path in (
+def preview_font(size):
+    fonts = (
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/STHeiti Light.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    ):
-        if Path(path).exists():
-            try:
-                return ImageFont.truetype(path, size, index=0)
-            except OSError:
-                continue
-    return ImageFont.load_default()
-
-
-def _fill(page, start, end, body):
-    a = page.index(start) + len(start)
-    b = page.index(end, a)
-    return page[:a] + body + page[b:]
-
-
-def save_previews(frames):
-    PREVIEW.mkdir(parents=True, exist_ok=True)
-    scale = 4
-    font = load_font(22)
-    cols = 2
-    cell_w, cell_h = W * scale, H * scale
-    label_h, pad = 32, 10
-    rows = (len(catalog.EXPRESSIONS) + 1) // cols
-    sheet = Image.new(
-        "RGB",
-        (cols * (cell_w + pad) + pad, rows * (cell_h + label_h + pad) + pad),
-        (17, 17, 17),
+        "C:/Windows/Fonts/msyh.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     )
+    for path in fonts:
+        if Path(path).is_file():
+            return ImageFont.truetype(path, size), True
+    return ImageFont.load_default(), False
+
+
+def label(name, cjk):
+    return f"{LABELS[name]}  {name}" if cjk else name
+
+
+def contact_sheet(path, cells, cols):
+    scale = 3
+    w, h = (n * scale for n in SIZE)
+    pad, caption = 12, 30
+    rows = (len(cells) + cols - 1) // cols
+    sheet = Image.new("RGB", (pad + cols * (w + pad), pad + rows * (h + caption + pad)), "#21232b")
     draw = ImageDraw.Draw(sheet)
-    gifs = []
-    for index, (name, label, count, interval, _loop) in enumerate(catalog.EXPRESSIONS):
-        images = [frames[name][n].image() for n in range(count)]
-        key = images[0]
-        r, c = divmod(index, cols)
-        x = pad + c * (cell_w + pad)
-        y = pad + r * (cell_h + label_h + pad)
-        sheet.paste(key.resize((cell_w, cell_h), Image.Resampling.NEAREST), (x, y))
-        draw.text((x, y + cell_h + 4), "%s  %s" % (label, name), fill=(245, 245, 245), font=font)
-        big = [im.resize((cell_w, cell_h), Image.Resampling.NEAREST) for im in images]
-        gif_name = "%s.gif" % name
-        big[0].save(
-            PREVIEW / gif_name,
-            save_all=True,
-            append_images=big[1:],
-            duration=interval,
-            loop=0,
-            disposal=2,
+    font, cjk = preview_font(17)
+    for i, (name, im, suffix) in enumerate(cells):
+        x = pad + i % cols * (w + pad)
+        y = pad + i // cols * (h + caption + pad)
+        sheet.paste(im.resize((w, h), Image.Resampling.NEAREST), (x, y))
+        draw.text((x, y + h + 3), label(name, cjk) + suffix, font=font, fill="#f2eff3")
+    sheet.save(path)
+
+
+def concept_comparison(path, frames):
+    font, cjk = preview_font(19)
+    pad, w, top = 12, 256, 218
+    sheet = Image.new("RGB", (3 * (w + pad) + pad, top + 128 + 48), "#21232b")
+    draw = ImageDraw.Draw(sheet)
+    for i, name in enumerate(GESTURES):
+        x = pad + i * (w + pad)
+        with Image.open(ART / "concepts" / (name + ".png")) as src:
+            im = src.convert("RGBA")
+            im.thumbnail((w - 4, top - 8), Image.Resampling.LANCZOS)
+            sheet.paste(im, (x + (w - im.width) // 2, top - im.height - 4), im)
+        pixels = frames[name][0].resize((w, 128), Image.Resampling.NEAREST)
+        sheet.paste(pixels, (x, top))
+        draw.text((x, top + 134), label(name, cjk), fill="#f2eff3", font=font)
+    sheet.save(path)
+
+
+def timed_clip(path, scale):
+    frames, durations = [], []
+    with Image.open(path) as source:
+        for frame in ImageSequence.Iterator(source):
+            if frame.size != SIZE:
+                raise ValueError(f"Expected a native 128×64 clip at {path}")
+            frames.append(
+                frame.convert("L").resize((SIZE[0] * scale, SIZE[1] * scale), Image.Resampling.NEAREST)
+            )
+            durations.append(frame.info["duration"])
+    return frames, list(accumulate(durations))
+
+
+def moving_grid(path, titles, rows, scale, length_ms):
+    """Compare versions against the same clock while retaining each clip's own timing."""
+    font, _ = preview_font(18)
+    w, h = SIZE[0] * scale, SIZE[1] * scale
+    gap, heading = 8, 38
+    gutter = 36 if any(label for label, clips in rows) else gap
+    board = Image.new("L", (gutter + len(titles) * (w + gap), heading + len(rows) * (h + gap)), 29)
+    pen = ImageDraw.Draw(board)
+    for col, title in enumerate(titles):
+        x = gutter + col * (w + gap) + w // 2
+        pen.text((x, heading // 2), title, font=font, fill=245, anchor="mm")
+    views = []
+    for row, (label, clips) in enumerate(rows):
+        y = heading + row * (h + gap)
+        if label:
+            pen.text((gutter // 2, y + h // 2), label, font=font, fill=235, anchor="mm")
+        for col, clip in enumerate(clips):
+            views.append(((gutter + col * (w + gap), y), *timed_clip(clip, scale)))
+    screens = []
+    for now in range(0, length_ms, 40):
+        screen = board.copy()
+        for xy, frames, ends in views:
+            frame_number = bisect_right(ends, now % ends[-1])
+            screen.paste(frames[frame_number], xy)
+        screens.append(screen)
+    screens[0].save(
+        path, save_all=True, append_images=screens[1:], duration=40, disposal=1, loop=0, optimize=True
+    )
+
+
+def motion_previews(stage):
+    _, cjk = preview_font(18)
+    old = ART / "comparison"
+    rows = []
+    for name in ("smile", "cry", "dizzy"):
+        file = name + ".gif"
+        rows.append(
+            (
+                LABELS[name] if cjk else name,
+                (old / "grok-099d6ac" / file, old / "previous" / file, stage / file),
+            )
         )
-        gifs.append((gif_name, label, name))
-    sheet.save(PREVIEW / "poses.png")
-    buttons = "\n".join(
-        '<button type="button" data-i="%d">%s</button>' % (i, label)
-        for i, (_src, label, _name) in enumerate(gifs)
-    )
-    data = ",\n".join(
-        '  {name:"%s",label:"%s",file:"%s"}' % (name, label, src)
-        for src, label, name in gifs
-    )
-    page_path = PREVIEW / "index.html"
-    page = page_path.read_text(encoding="utf-8")
-    page = _fill(page, "<!-- buttons -->", "<!-- /buttons -->", "\n" + buttons + "\n")
-    page = _fill(page, "/* faces */", "/* /faces */", "\n" + data + "\n")
-    page_path.write_text(page, encoding="utf-8")
+    titles = ("Grok 原版", "上一版", "这次") if cjk else ("Grok", "Previous", "Current")
+    moving_grid(stage / "motion-comparison.gif", titles, rows, scale=2, length_ms=4800)
+    titles = ("好  ·  OK", "敬礼", "嘘  ·  donk") if cjk else ("OK", "Salute", "Shush")
+    clips = [stage / (name + ".gif") for name in GESTURES]
+    moving_grid(stage / "gesture-motion.gif", titles, [("", clips)], scale=3, length_ms=4800)
+
+
+def update_gallery(path):
+    html = (PREVIEW / "index.html").read_text(encoding="utf-8")
+    buttons = []
+    items = []
+    for i, (name, title, _, _, _) in enumerate(catalog.EXPRESSIONS):
+        buttons.append(f'<button type="button" data-i="{i}">{escape(title)}</button>')
+        info = {"name": name, "label": title, "file": name + ".gif"}
+        items.append("  " + json.dumps(info, ensure_ascii=False))
+    for begin, end, content in (
+        ("<!-- buttons -->", "<!-- /buttons -->", "\n".join(buttons)),
+        ("/* faces */", "/* /faces */", ",\n".join(items)),
+    ):
+        start = html.index(begin) + len(begin)
+        stop = html.index(end, start)
+        html = html[:start] + "\n" + content + "\n" + html[stop:]
+    path.write_text(html, encoding="utf-8")
+
+
+def save_previews(stage, frames):
+    for name, images in frames.items():
+        images[0].save(
+            stage / (name + ".gif"),
+            save_all=True,
+            append_images=images[1:],
+            duration=list(catalog.FRAME_TIMES[name]),
+            loop=0,
+            disposal=1,
+            optimize=False,
+        )
+    poses = [(name, images[0], "") for name, images in frames.items()]
+    contact_sheet(stage / "poses.png", poses, 4)
+    contact_sheet(stage / "old-new-qa.png", [cell for cell in poses if cell[0] not in GESTURES], 4)
+    motion = []
+    for name in ("smile", "cry", "idle", "wink"):
+        order = catalog.key_order(name)
+        for pose in range(4):
+            i = 4 * order.index(pose)
+            motion.append((name, frames[name][i], f"   {i:02}"))
+    contact_sheet(stage / "existing-motion.png", motion, 4)
+    concept_comparison(stage / "gesture-designs.png", frames)
+    motion_previews(stage)
+    update_gallery(stage / "index.html")
 
 
 def main():
-    blob = bytearray()
-    frames = {}
-    for name, _label, count, _interval, _loop in catalog.EXPRESSIONS:
-        frames[name] = render_expression(name)
-        if len(frames[name]) != count:
-            raise RuntimeError("%s frame count" % name)
-        for frame in frames[name]:
-            blob.extend(frame.to_vlsb())
-    expected = catalog.frame_count() * catalog.FRAME_BYTES
-    if len(blob) != expected:
-        raise RuntimeError("size %d != %d" % (len(blob), expected))
-    OUT.write_bytes(blob)
-    save_previews(frames)
-    print("wrote %s (%d frames, %d bytes)" % (OUT.name, catalog.frame_count(), len(blob)))
-    print("preview %s" % (PREVIEW / "index.html"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--redraw", action="store_true", help="replace the editable PNGs from the artwork")
+    args = parser.parse_args()
+    if args.redraw:
+        from animate_taffy_cels import redraw
+
+        redraw()
+
+    frames = {name: read_frames(name, count) for name, _, count, _, _ in catalog.EXPRESSIONS}
+    blob = b"".join(pack_vlsb(im) for images in frames.values() for im in images)
+    if len(blob) != catalog.frame_count() * catalog.FRAME_BYTES:
+        raise ValueError("Frame catalog and packed blob disagree")
+    PREVIEW.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=ROOT) as temp:
+        stage = Path(temp)
+        save_previews(stage, frames)
+        blob_path = stage / "taffy_frames.bin"
+        blob_path.write_bytes(blob)
+        for preview in stage.glob("*"):
+            if preview != blob_path:
+                preview.replace(PREVIEW / preview.name)
+        blob_path.replace(ROOT / blob_path.name)
+    print(f"{len(frames)} expressions, {catalog.frame_count()} frames, {len(blob)} bytes")
 
 
 if __name__ == "__main__":

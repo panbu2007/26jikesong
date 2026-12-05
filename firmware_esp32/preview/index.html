@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>塔菲 OLED 预览</title>
 <style>
   body { margin: 0; min-height: 100vh; background: #17191c; color: #f3efe6;
@@ -11,8 +12,10 @@
   .sub { margin: 0 0 20px; color: #9b968c; font-size: 13px; }
   .device { background: #2b2e33; border-radius: 18px; padding: 18px 18px 12px;
     box-shadow: 0 16px 40px rgba(0,0,0,.35); }
-  .screen { width: min(768px, 92vw); aspect-ratio: 2 / 1; background: #000; border-radius: 4px; overflow: hidden; }
+  .screen { width: min(768px, calc(100vw - 52px)); aspect-ratio: 2 / 1; background: #000; border-radius: 4px;
+    overflow: hidden; display: grid; place-items: center; }
   .screen img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .screen.native img { width: 128px; height: 64px; }
   .status { display: flex; justify-content: space-between; gap: 16px; margin-top: 10px;
     font-size: 13px; color: #d5d0c6; }
   .keys { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
@@ -21,6 +24,8 @@
     border-radius: 999px; padding: 8px 14px; cursor: pointer; }
   button.on { background: #f3efe6; color: #17191c; border-color: #f3efe6; }
   .hint { color: #7e7a72; font-size: 12px; margin: 0 16px 28px; text-align: center; }
+  .assets { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin: 4px 12px 14px; }
+  .assets a { color: #d5d0c6; font-size: 13px; text-underline-offset: 3px; }
 </style>
 </head>
 <body>
@@ -47,24 +52,34 @@
 <button type="button" data-i="12">嘘</button>
 <!-- /buttons -->
   <button type="button" id="auto">循环</button>
+  <button type="button" id="native" aria-pressed="false">原尺寸</button>
 </div>
-<p class="hint">默认每 2.8 秒切换，和板上的 taffy_demo.py 一样。点一个表情会停住，点「循环」或按 A 恢复。数字键 1–9、0 是前十个，后面的手势用鼠标点。</p>
+<nav class="assets" aria-label="表情素材">
+  <a href="motion-comparison.gif">Grok、上一版和新版动态对照</a>
+  <a href="gesture-motion.gif">三个手势连播</a>
+  <a href="gesture-designs.png">彩色设定与像素对照</a>
+  <a href="old-new-qa.png">原有十个表情</a>
+  <a href="existing-motion.png">四个关键姿势</a>
+  <a id="poses">当前表情的关键姿势</a>
+  <a id="concept" hidden>当前手势设定原图</a>
+</nav>
+<p class="hint">每 2.8 秒切换。点表情可单独循环播放，按 A 恢复轮播。数字键 1–9、0 可选择前十个表情。</p>
 <script>
 const FACES = [
 /* faces */
-  {name:"idle",label:"平静",file:"idle.gif"},
-  {name:"smile",label:"笑",file:"smile.gif"},
-  {name:"angry",label:"生气",file:"angry.gif"},
-  {name:"cry",label:"哭",file:"cry.gif"},
-  {name:"pout",label:"委屈",file:"pout.gif"},
-  {name:"surprise",label:"惊讶",file:"surprise.gif"},
-  {name:"love",label:"喜欢",file:"love.gif"},
-  {name:"dizzy",label:"晕",file:"dizzy.gif"},
-  {name:"wink",label:"眨眼",file:"wink.gif"},
-  {name:"shy",label:"害羞",file:"shy.gif"},
-  {name:"ok",label:"好",file:"ok.gif"},
-  {name:"salute",label:"敬礼",file:"salute.gif"},
-  {name:"shush",label:"嘘",file:"shush.gif"}
+  {"name": "idle", "label": "平静", "file": "idle.gif"},
+  {"name": "smile", "label": "笑", "file": "smile.gif"},
+  {"name": "angry", "label": "生气", "file": "angry.gif"},
+  {"name": "cry", "label": "哭", "file": "cry.gif"},
+  {"name": "pout", "label": "委屈", "file": "pout.gif"},
+  {"name": "surprise", "label": "惊讶", "file": "surprise.gif"},
+  {"name": "love", "label": "喜欢", "file": "love.gif"},
+  {"name": "dizzy", "label": "晕", "file": "dizzy.gif"},
+  {"name": "wink", "label": "眨眼", "file": "wink.gif"},
+  {"name": "shy", "label": "害羞", "file": "shy.gif"},
+  {"name": "ok", "label": "好", "file": "ok.gif"},
+  {"name": "salute", "label": "敬礼", "file": "salute.gif"},
+  {"name": "shush", "label": "嘘", "file": "shush.gif"}
 /* /faces */
 ];
 const HOLD = 2800;
@@ -79,13 +94,18 @@ function show(i, fromAuto) {
   const face = FACES[index];
   if (img.getAttribute("src") !== face.file) img.src = face.file;
   img.alt = face.label;
+  document.getElementById("poses").href = "../art/taffy/keyposes/" + face.name + ".png";
+  const concept = document.getElementById("concept");
+  concept.hidden = !["ok", "salute", "shush"].includes(face.name);
+  if (concept.hidden) concept.removeAttribute("href");
+  else concept.href = "../art/taffy/concepts/" + face.name + ".png";
   label.textContent = face.label + "  ·  " + face.name;
   document.querySelectorAll("button[data-i]").forEach((btn) => {
     btn.classList.toggle("on", Number(btn.dataset.i) === index);
   });
   if (!fromAuto) {
     manual = true;
-    mode.textContent = "停在这个表情";
+    mode.textContent = "单独循环";
   }
   arm();
 }
@@ -100,6 +120,11 @@ document.getElementById("auto").addEventListener("click", () => {
   manual = false;
   mode.textContent = "轮播";
   show(index, true);
+});
+document.getElementById("native").addEventListener("click", (event) => {
+  const native = document.querySelector(".screen").classList.toggle("native");
+  event.currentTarget.setAttribute("aria-pressed", String(native));
+  event.currentTarget.classList.toggle("on", native);
 });
 document.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;

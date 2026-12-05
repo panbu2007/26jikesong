@@ -95,12 +95,14 @@ class OledComposer:
         return self._taffy
 
     def apply(self, payload):
+        previous_face = self.state.get("taffy") or "none"
         self.state.update(payload)
         if "taffy" in payload:
             expr = payload.get("taffy") or "none"
-            face = self._ensure_taffy() if expr != "none" else None
-            if expr != "none" and (not face or not face.set(expr)):
-                expr = "none"
+            if expr != "none" and expr != previous_face:
+                face = self._ensure_taffy()
+                if not face or not face.set(expr):
+                    expr = "none"
             self.state["taffy"] = expr
         anim = payload.get("one_shot_anim", "none")
         if anim != self.last_anim:

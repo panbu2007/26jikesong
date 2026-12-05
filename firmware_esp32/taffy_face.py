@@ -2,7 +2,7 @@
 import framebuf
 import time
 
-from taffy_catalog import EXPRESSIONS, FRAME_BYTES, HEIGHT, WIDTH
+from taffy_catalog import EXPRESSIONS, FRAME_BYTES, FRAME_TIMES, HEIGHT, WIDTH
 
 
 class TaffyFace:
@@ -10,6 +10,7 @@ class TaffyFace:
         self.path = path
         self._fh = open(path, "rb")
         self._buf = bytearray(FRAME_BYTES)
+        self._src = framebuf.FrameBuffer(self._buf, WIDTH, HEIGHT, framebuf.MONO_VLSB)
         self._index = -1
         self.name = None
         self.label = ""
@@ -32,6 +33,8 @@ class TaffyFace:
                 self.start = start
                 self.count = count
                 self.interval = interval
+                self._times = FRAME_TIMES[expr]
+                self._period = sum(self._times)
                 self.loop = loop
                 self.frame = 0
                 self._acc = 0
@@ -45,12 +48,11 @@ class TaffyFace:
         now = time.ticks_ms()
         dt = time.ticks_diff(now, self._last)
         self._last = now
-        if dt < 0 or dt > 800:
-            dt = 0
-        self._acc += dt
-        step = self.interval if self.interval > 0 else 1
-        while self._acc >= step:
-            self._acc -= step
+        self._acc += max(0, dt)
+        if self.loop and self._acc >= self._period:
+            self._acc %= self._period
+        while self._acc >= self.interval:
+            self._acc -= self.interval
             nxt = self.frame + 1
             if nxt >= self.count:
                 if self.loop:
@@ -60,6 +62,7 @@ class TaffyFace:
                     self._acc = 0
                     break
             self.frame = nxt
+            self.interval = self._times[nxt]
 
     def blit(self, fb, x=0, y=0):
         self._advance()
@@ -68,8 +71,8 @@ class TaffyFace:
             self._fh.seek(idx * FRAME_BYTES)
             got = self._fh.readinto(self._buf)
             if got != FRAME_BYTES:
+                self._index = -1
                 return False
             self._index = idx
-        src = framebuf.FrameBuffer(self._buf, WIDTH, HEIGHT, framebuf.MONO_VLSB)
-        fb.blit(src, x, y)
+        fb.blit(self._src, x, y)
         return True

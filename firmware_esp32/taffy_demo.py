@@ -3,7 +3,7 @@
 Upload next to this file: taffy_face.py, taffy_catalog.py, taffy_frames.bin,
 plus the existing display modules (oled_composer.py, pin_config.py, vendor/).
 
-Shell commands, one per line: 笑 生气 哭 委屈 惊讶 喜欢 晕 眨眼 害羞 平静
+Shell commands, one per line: 笑 生气 哭 委屈 惊讶 喜欢 晕 眨眼 害羞 平静 好 敬礼 嘘
 English names work too. Send 循环 to resume the automatic tour.
 """
 import select
@@ -41,6 +41,10 @@ ALIASES.update({
     "敬礼": "salute",
     "安静": "shush",
     "静音": "shush",
+    "👌": "ok",
+    "🫡": "salute",
+    "🤫": "shush",
+    "donk": "shush",
 })
 
 
