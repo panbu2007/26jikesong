@@ -1,11 +1,12 @@
 """Settings are resolved relative to the checkout, including when launched from elsewhere."""
 import os
 from pathlib import Path
+from typing import get_args
 
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field, SecretStr
 
-from .schemas import DriverMode, TransitionMode
+from .schemas import AmbientId, DriverMode, ProfileId, TransitionMode
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "backend" / "data"
@@ -22,8 +23,16 @@ class Settings(BaseModel):
     OLED_DRIVER_MODE: DriverMode = "SPI_7PIN"
     CAMERA_INDEX: int = Field(default=0, ge=0)
     DEFAULT_TRANSITION_MODE: TransitionMode = TransitionMode.DEMO_MODE
+    NETEASE_MUSIC_U: SecretStr = SecretStr("")
+    netease_playlists: dict[ProfileId | AmbientId, int] = Field(default_factory=dict)
 
     @classmethod
     def load(cls, env_path: Path = ROOT / ".env") -> "Settings":
         values = {**dotenv_values(env_path, encoding="utf-8-sig"), **os.environ}
-        return cls.model_validate({k: values[k] for k in cls.model_fields if values.get(k) is not None})
+        playlists = {}
+        for group in (*get_args(ProfileId), *get_args(AmbientId)):
+            value = (values.get("NETEASE_PLAYLIST_" + group.upper()) or "").strip()
+            if value.isascii() and value.isdecimal() and int(value) > 0:
+                playlists[group] = int(value)
+        return cls.model_validate({**{k: values[k] for k in cls.model_fields if values.get(k) is not None},
+                                   "netease_playlists": playlists})

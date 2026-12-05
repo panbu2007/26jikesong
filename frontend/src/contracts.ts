@@ -39,13 +39,17 @@ export type Spectrum = [number, number, number, number, number, number];
 export type Tap = "none" | "single_tap" | "double_tap";
 export type Brain = "FAST_BRAIN" | "SLOW_BRAIN";
 export interface Telemetry {
-  event: "HEARTBEAT" | "ATTENTION_SPIKE" | "ENCODER_TURN" | "ENCODER_PRESS" | "TOUCH_TAP";
-  presence: boolean;
-  dist_cm: number;
+  event: "HEARTBEAT" | "ATTENTION_SPIKE" | "ENCODER_TURN" | "ENCODER_PRESS" | "TOUCH_TAP" | "INPUT_STATE";
+  presence: boolean | null;
+  dist_cm: number | null;
   lux: number;
   light_level: Light;
   vol: number;
   tap_action: Tap;
+  raw_adc?: number | null;
+  encoder_count?: number | null;
+  encoder_pressed?: boolean | null;
+  touch_active?: boolean | null;
 }
 export interface Oled {
   oled_cue: Cue;
@@ -67,6 +71,8 @@ export interface Edge {
   weight: number;
   origin: string;
   updated_at: string;
+  custom_query?: string;
+  custom_tracks?: Track[];
 }
 export interface WorkingMemory {
   active: boolean;
@@ -86,6 +92,15 @@ export interface Reflex {
 export interface Track {
   title: string;
   url: string;
+  preview?: boolean;
+}
+export interface NeteaseStatus {
+  mode: "vip_or_user" | "anonymous" | "offline";
+  nickname: string | null;
+  synced_tracks: number;
+  vip: boolean;
+  syncing: boolean;
+  last_error: string | null;
 }
 export interface Preset {
   waveform: OscillatorType;

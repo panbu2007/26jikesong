@@ -3,6 +3,7 @@ import {
   Camera,
   CameraOff,
   CircuitBoard,
+  CircleDot,
   Fingerprint,
   Gauge,
   Monitor,
@@ -142,6 +143,8 @@ function CameraView({ state, online, send }: Props) {
 
 export default function Perception({ state, online, send }: Props) {
   const e = state.esp32;
+  const lightLabel = e.light_level === "DARK" ? "暗光" : "明亮";
+  const tapLabel = e.tap_action === "double_tap" ? "双击" : e.tap_action === "single_tap" ? "单击" : "";
   return (
     <div className="column">
       <CameraView state={state} online={online} send={send} />
@@ -168,28 +171,31 @@ export default function Perception({ state, online, send }: Props) {
             <CircuitBoard />
             传感器遥测
           </h2>
-          <span className="micro mono">{state.serial_connected ? "SERIAL" : "MOCK"}</span>
+          <span className="micro mono">{online ? (state.serial_connected ? "SERIAL" : "MOCK") : "等待遥测"}</span>
         </header>
         <div className="metrics">
-          <div>
-            <label>
-              <Ruler />
-              入座距离
-            </label>
-            <strong>
-              {e.dist_cm.toFixed(1)}
-              <small>cm</small>
-            </strong>
-          </div>
-          <div title="光敏 ADC 归一化为 0–1000">
+          {e.dist_cm != null && (
+            <div>
+              <label>
+                <Ruler />
+                入座距离
+              </label>
+              <strong>
+                {e.dist_cm.toFixed(1)}
+                <small>cm</small>
+              </strong>
+            </div>
+          )}
+          <div title="原始 ADC 范围 0–4095，归一化光强范围 0–1000">
             <label>
               <Sun />
-              环境照度
+              光敏电阻
             </label>
             <strong>
-              {e.lux}
-              <small>lux*</small>
+              {e.raw_adc ?? e.lux}
+              <small>{e.raw_adc == null ? "光强" : "ADC"}</small>
             </strong>
+            <span className="metric-detail">{e.raw_adc == null ? lightLabel : `${lightLabel} · ${e.lux}/1000`}</span>
           </div>
           <div>
             <label>
@@ -200,18 +206,29 @@ export default function Perception({ state, online, send }: Props) {
               {e.vol}
               <small>%</small>
             </strong>
+            {e.encoder_count != null && <span className="metric-detail">计数 {e.encoder_count}</span>}
           </div>
+          {e.encoder_pressed != null && (
+            <div>
+              <label>
+                <CircleDot />
+                旋钮按键
+              </label>
+              <strong className="status-val">{e.encoder_pressed ? "已按下" : "未按下"}</strong>
+            </div>
+          )}
           <div>
             <label>
               <Fingerprint />
               金属触摸
             </label>
-            <strong className="touch-val">
-              {e.tap_action === "none" ? "待触发" : e.tap_action === "double_tap" ? "双击" : "单击"}
+            <strong className="status-val">
+              {e.touch_active == null ? (tapLabel || "待触发") : (e.touch_active ? "触碰中" : "未触碰")}
             </strong>
+            {e.touch_active != null && tapLabel && <span className="metric-detail">{tapLabel}</span>}
           </div>
         </div>
-        <div className="telemetry-note">* 板端归一化值，暗光阈值 220</div>
+        <div className="telemetry-note">归一化光强低于 220 为暗光</div>
       </section>
     </div>
   );

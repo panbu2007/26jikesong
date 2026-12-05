@@ -181,9 +181,58 @@ def test_serial_handshake_and_offline_recovery(client):
     assert not state["serial_connected"] and state["esp32"]["vol"] == 70
 
 
+def test_serial_sensor_values_and_controls(client):
+    machine = client.app.state.machine
+    base = Esp32Telemetry(event="HEARTBEAT", presence=None, dist_cm=None, lux=500,
+                          light_level="BRIGHT", raw_adc=2048, vol=100, encoder_count=15,
+                          encoder_pressed=False, touch_active=False, tap_action="none")
+
+    def report(**changes):
+        client.portal.call(machine.on_serial, base.model_copy(update=changes), "COM-test")
+
+    with client.websocket_connect("/ws") as ws:
+        until(ws)
+        report()
+        state = until(ws, predicate=lambda p: p["serial_connected"])
+        assert state["esp32"]["dist_cm"] is None and state["esp32"]["presence"] is None
+        assert state["esp32"]["raw_adc"] == 2048 and state["esp32"]["encoder_count"] == 15
+
+        send(ws, "MOCK_INJECT", vol=80)
+        assert until(ws, predicate=lambda p: p["esp32"]["vol"] == 80)["oled_state"]["vol"] == 80
+        report(event="ENCODER_TURN", encoder_count=16)
+        state = until(ws, predicate=lambda p: p["esp32"]["encoder_count"] == 16)
+        assert state["esp32"]["vol"] == state["oled_state"]["vol"] == 82
+
+        report(event="ENCODER_PRESS", encoder_count=16, encoder_pressed=True)
+        state = until(ws, predicate=lambda p: p["esp32"]["encoder_pressed"])
+        assert state["encoder_press_revision"] == 1
+        report(event="INPUT_STATE", encoder_count=16, touch_active=True)
+        state = until(ws, predicate=lambda p: p["esp32"]["touch_active"])
+        assert not state["esp32"]["encoder_pressed"] and state["encoder_press_revision"] == 1
+        assert not state["playing"]
+
+        report(event="TOUCH_TAP", encoder_count=16, tap_action="single_tap")
+        state = until(ws, predicate=lambda p: p["esp32"]["event"] == "TOUCH_TAP")
+        assert state["playing"] and state["esp32"]["tap_action"] == "single_tap"
+        report(encoder_count=16)
+        state = until(ws, predicate=lambda p: p["esp32"]["event"] == "HEARTBEAT")
+        assert state["playing"] and state["esp32"]["tap_action"] == "single_tap"
+        revision = state["playback_revision"]
+        report(event="TOUCH_TAP", encoder_count=16, tap_action="double_tap")
+        state = until(ws, predicate=lambda p: p["playback_revision"] > revision)
+        assert state["esp32"]["tap_action"] == "double_tap"
+
+        client.portal.call(machine.disconnected)
+        state = until(ws, predicate=lambda p: not p["serial_connected"])
+        assert state["esp32"]["dist_cm"] == 48.5 and state["esp32"]["raw_adc"] is None
+        assert state["esp32"]["tap_action"] == "none"
+
+
 def test_serial_json_lines_and_one_shot(monkeypatch):
     bridge = SerialBridge("COM-fixture", 115200)
-    frame = bridge.offline_telemetry()
+    frame = Esp32Telemetry(event="INPUT_STATE", presence=None, dist_cm=None, lux=120,
+                           light_level="DARK", raw_adc=492, vol=70, encoder_count=-3,
+                           encoder_pressed=False, touch_active=True, tap_action="none")
     line = frame.model_dump_json().encode() + b"\n"
     chunks = [b"MicroPython REPL\r\n" + line[:9], line[9:]]
     writes, received = [], []

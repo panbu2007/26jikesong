@@ -5,7 +5,7 @@ from tempfile import NamedTemporaryFile
 from typing import Literal
 
 from ..schemas import (Activity, GestureReflexItem, LightLevel, MemoryState, SoundTarget, SynapseEdge,
-                       TransitionMode, WorkingMemoryState)
+                       Track, TransitionMode, WorkingMemoryState)
 
 LightScope = LightLevel | Literal["ANY"]
 
@@ -65,7 +65,8 @@ class Hippocampus:
         edge = self.preferred_edge(activity, light)
         return edge.to if edge else "SILENCE"
 
-    def override(self, activity: Activity, light: LightScope, target: SoundTarget, *, clear_working: bool):
+    def override(self, activity: Activity, light: LightScope, target: SoundTarget, *, clear_working: bool,
+                 custom_query: str | None = None, tracks: list[Track] | None = None):
         state = self.state.model_copy(deep=True)
         stamp = _timestamp()
         scoped = [e for e in state.synapses if e.from_activity == activity and e.light == light]
@@ -76,8 +77,10 @@ class Hippocampus:
         if edge:
             edge.weight, edge.origin, edge.updated_at = _weight(edge.weight + 0.45), "explicit_override", stamp
         else:
-            state.synapses.append(SynapseEdge(**{"from": activity}, light=light, to=target,
-                                  weight=0.88, origin="explicit_override", updated_at=stamp))
+            edge = SynapseEdge(**{"from": activity}, light=light, to=target,
+                               weight=0.88, origin="explicit_override", updated_at=stamp)
+            state.synapses.append(edge)
+        edge.custom_query, edge.custom_tracks = custom_query, tracks or []
         if light != LightLevel.DARK and target == "gem_pop_rock":
             dark = next((e for e in state.synapses if e.from_activity == activity
                          and e.light == LightLevel.DARK and e.to == "gem_acoustic"), None)
@@ -92,6 +95,18 @@ class Hippocampus:
 
     def set_working(self, working: WorkingMemoryState) -> None:
         self.save(self.state.model_copy(update={"working_memory": working}))
+
+    def refresh_pool(self, query: str, tracks: list[Track]) -> bool:
+        state = self.state.model_copy(deep=True)
+        updated = [t.model_dump() for t in tracks]
+        changed = False
+        for edge in state.synapses:
+            if edge.custom_query == query and [t.model_dump() for t in edge.custom_tracks] != updated:
+                edge.custom_tracks = tracks
+                changed = True
+        if changed:
+            self.save(state)
+        return changed
 
     def store_reflex(self, item: GestureReflexItem, replace_id: str | None = None) -> None:
         items = [r for r in self.state.reflexes if r.id not in (item.id, replace_id)]

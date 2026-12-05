@@ -2,14 +2,16 @@ from pathlib import Path
 from unicodedata import normalize
 from urllib.parse import quote
 
-from .schemas import AudioLibrary, ProfileId, SoundTarget, Track
+from .netease.catalog import prefer_full
+from .schemas import AudioLibrary, ProfileId, SoundTarget, SynapseEdge, Track
 
 EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac"}
 
 
 class LibraryScanner:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, online_tracks: dict[str, list[Track]] | None = None):
         self.root = root.resolve()
+        self.online_tracks = online_tracks or {}
         self.library = self.rescan()
 
     def _tracks(self, folder: str) -> list[Track]:
@@ -24,21 +26,28 @@ class LibraryScanner:
             tracks.append(Track(title=path.stem, url="/audio/" + quote(relative)))
         return tracks
 
-    def rescan(self) -> AudioLibrary:
+    def rescan(self, online_tracks: dict[str, list[Track]] | None = None) -> AudioLibrary:
+        if online_tracks is not None:
+            self.online_tracks = online_tracks
         result = AudioLibrary.model_validate_json((self.root / "manifest.json").read_bytes())
         for profile in result.profiles:
-            profile.tracks = self._tracks(profile.id)
-        result.ambient_tracks = self._tracks("ambient")
+            profile.tracks = self._tracks(profile.id) + self.online_tracks.get(profile.id, [])
+        local_ambient = self._tracks("ambient")
+        result.ambient_tracks = list(local_ambient)
         for layer in result.ambient:
-            layer.tracks = [t for t in result.ambient_tracks if t.title.casefold() == layer.filename]
+            local = [t for t in local_ambient if t.title.casefold() == layer.filename]
+            remote = self.online_tracks.get(layer.id, [])
+            layer.tracks = local + remote
+            result.ambient_tracks.extend(remote)
         self.library = result
         return result
 
-    def next_track(self, profile: SoundTarget, after: Track | None = None) -> Track | None:
-        tracks = next((p.tracks for p in self.library.profiles if p.id == profile), [])
+    def next_track(self, profile: SoundTarget, after: Track | None = None,
+                   pool: list[Track] | None = None) -> Track | None:
+        tracks = pool or next((p.tracks for p in self.library.profiles if p.id == profile), [])
         if not tracks:
             return None
-        index = tracks.index(after) + 1 if after in tracks else 0
+        index = next((i + 1 for i, t in enumerate(tracks) if after and t.url == after.url), 0)
         return tracks[index % len(tracks)]
 
     def title(self, profile: SoundTarget, track: Track | None) -> str:
@@ -46,18 +55,28 @@ class LibraryScanner:
             return track.title
         return next((p.name for p in self.library.profiles if p.id == profile), "静音守护")
 
-    def match_track(self, query: str | None, preferred: SoundTarget) -> tuple[SoundTarget, Track | None]:
-        def key(text: str) -> str:
-            return "".join(c for c in normalize("NFKC", text).casefold() if c.isalnum())
+    def matches(self, query: str | None, preferred: SoundTarget) -> list[tuple[ProfileId, Track]]:
+        if not query:
+            return []
+        profiles = sorted(self.library.profiles, key=lambda p: p.id != preferred)
+        hits = [(p.id, t) for p in profiles for t in p.tracks if self.title_matches(query, t)]
+        return sorted(hits, key=lambda hit: (not hit[1].url.startswith("/audio/"), hit[1].preview))
 
-        needle = key(query or "")
-        if needle:
-            profiles = sorted(self.library.profiles, key=lambda p: p.id != preferred)
-            for profile in profiles:
-                for track in profile.tracks:
-                    if needle in key(track.title):
-                        return profile.id, track
-        return preferred, None
+    @staticmethod
+    def title_matches(query: str, track: Track) -> bool:
+        def key(value):
+            return "".join(c for c in normalize("NFKC", value).casefold() if c.isalnum())
+        needle = key(query)
+        return bool(needle) and any(needle in key(title) for title in
+                                   (track.title, track.title.replace(" - ", "的")))
+
+    def custom_pool(self, edge: SynapseEdge) -> list[Track]:
+        hits = [t for _, t in self.matches(edge.custom_query, edge.to)]
+        local = [t for t in hits if t.url.startswith("/audio/")]
+        return prefer_full([*local, *edge.custom_tracks, *hits])
+
+    def match_track(self, query: str | None, preferred: SoundTarget) -> tuple[SoundTarget, Track | None]:
+        return next(iter(self.matches(query, preferred)), (preferred, None))
 
     def tune(self, current: SoundTarget, dimension: str) -> ProfileId:
         profiles = self.library.profiles

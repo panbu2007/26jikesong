@@ -107,6 +107,7 @@ export function Injection({
   const [open, setOpen] = useState(true);
   const [candidate, setCandidate] = useState(false);
   const [cue, setCue] = useState<Cue>("SYNAPSE_WINK");
+  const distance = state.esp32.dist_cm;
   return (
     <section className="panel injector">
       <button className="panel-head drawer-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -162,8 +163,8 @@ export function Injection({
             </div>
           </div>
           <label className="field-label distance">
-            <span>入座距离</span>
-            <b className="mono">{state.esp32.dist_cm.toFixed(1)} cm</b>
+            <span>模拟入座距离</span>
+            <b className="mono">{distance == null ? "未接入" : `${distance.toFixed(1)} cm`}</b>
           </label>
           <input
             className="distance-range"
@@ -172,7 +173,7 @@ export function Injection({
             min="0"
             max="400"
             step="0.5"
-            value={state.esp32.dist_cm}
+            value={distance ?? 400}
             onChange={(e) => inject({ dist_cm: Number(e.target.value) })}
           />
           <label className="field-label distance" htmlFor="encoder-volume">

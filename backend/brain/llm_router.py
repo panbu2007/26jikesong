@@ -35,6 +35,7 @@ class RouteDecision(s.Contract):
     persistence: Literal["long_term", "one_shot"] | None = None
     profile: s.SoundTarget | None = None
     track: str | None = Field(default=None, max_length=512)
+    custom_query: str | None = Field(default=None, min_length=1, max_length=512, pattern=r"\S")
     track_count: int = Field(default=1, ge=1, le=MAX_SAFE_INTEGER)
     dimension: Literal["ENERGY_UP", "ENERGY_DOWN", "VOCAL_ON", "VOCAL_OFF"] | None = None
     ambient_layer: s.AmbientId | None = None
@@ -47,6 +48,8 @@ class RouteDecision(s.Contract):
     def validate_command(self):
         intent = self.intent
         if intent == Intent.LONG_TERM_PREF:
+            if self.custom_query and self.profile is None:
+                self.profile = "upbeat_pop"
             if self.profile is None:
                 raise ValueError("长期偏好需要声场")
             self.persistence = "long_term"
@@ -89,6 +92,8 @@ PROFILES = (
 )
 DIGITS = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"〇": 0, "两": 2}
 NUMBER = r"(?:\d+|[零〇一二两三四五六七八九十百千万]+)"
+MUSIC_VERB = re.compile(rf"(?:播放|点播|放(?!松|慢)|听|来|点(?={NUMBER}首|首))(?:上|一曲|{NUMBER}首|首|点儿?)?")
+NAMED_REQUEST = re.compile(rf"^(?:请|给我|帮我|我想|先|临时|现在|这次)*(?:点播|(?:播放|点|放|听|来)(?:一曲|{NUMBER}首|首))")
 TIME = re.compile(rf"({NUMBER}|半)(个?小时|分钟|分(?!钟)|秒钟?)")
 TITLES = r"光年之外|晴天|泡沫|稻香|喜欢你|后会无期"
 OFF = r"关掉|关闭|取消|停止|停掉|不要|去掉|撤掉|关了|关上|关.{0,2}声"
@@ -120,9 +125,31 @@ def activity(text: str) -> s.Activity | None:
     return next((scene for scene, pattern in SCENES if re.search(pattern, text)), None)
 
 
+def music_query(utterance: str) -> str | None:
+    # Keep Latin names, spaces and title punctuation intact for catalogue searches.
+    raw = normalize("NFKC", utterance).strip()
+    match = MUSIC_VERB.search(raw)
+    if not match:
+        return None
+    query = raw[match.end():].strip(" ，。!?！、")
+    query = re.sub(r"(?:听听|吧)$", "", query).strip()
+    query = re.sub(r"的(?:歌曲|歌|音乐)$", "", query).strip(" 《》“”")
+    return query if query and query not in ("歌", "音乐", "一首", "首歌", "点歌") else None
+
+
 def local_route(utterance: str) -> RouteDecision:
     text = re.sub(r"\s+", "", normalize("NFKC", utterance).lower())
     reject = RouteDecision(intent=Intent.OUT_OF_SCOPE)
+    query = music_query(utterance)
+    requested = [(m.start(), profile) for profile, pattern in PROFILES for m in re.finditer(pattern, text)]
+    profile = max(requested)[1] if requested else None
+    count = re.search(rf"({NUMBER})首", text)
+    requested_count = number(count[1]) if count else 1
+    if not 0 < requested_count <= MAX_SAFE_INTEGER:
+        return reject
+    if NAMED_REQUEST.match(text) and query and not re.match(r"刚才|刚刚|之前|上一回", query):
+        return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=None if profile == "SILENCE" else profile,
+                             track=query, track_count=requested_count, reply_tts="好，临时点播")
     if BOUNDARY.search(text):
         return reject
 
@@ -158,8 +185,6 @@ def local_route(utterance: str) -> RouteDecision:
             return RouteDecision(intent=Intent.AMBIENT_CONTROL, enabled=not closing, ambient_layer=None if closing else layer,
                                  reply_tts="环境音已关闭" if closing else ("已叠加雨声" if layer == "rain" else "已点起壁炉"))
 
-    requested = [(m.start(), profile) for profile, pattern in PROFILES for m in re.finditer(pattern, text)]
-    profile = max(requested)[1] if requested else None
     dark = re.search(r"暗光|晚上|夜间|夜里|深夜|关灯|黑暗", text)
     bright = re.search(r"亮光|明亮|白天|开灯|亮灯", text)
     light = "DARK" if dark else "BRIGHT" if bright else "ANY"
@@ -167,9 +192,12 @@ def local_route(utterance: str) -> RouteDecision:
     habit = re.search(r"以后|今后|每次|总是|习惯|默认|记住|往后", text)
     if not profile and re.search(r"不要歌词|无人声", text) and (habit or scene):
         profile = "lofi_beats" if scene == s.Activity.CODING else "piano_calm"
-    if profile and (habit or ((scene or dark or bright) and not temporary)):
+    if (profile or query) and (habit or ((scene or dark or bright) and not temporary)):
+        fixed = any(re.fullmatch(pattern, (query or "").casefold()) for _, pattern in PROFILES)
+        custom = query if (not fixed or query == "周杰伦" or re.fullmatch(TITLES, query or "")) and profile != "SILENCE" else None
         return RouteDecision(intent=Intent.LONG_TERM_PREF, context_activity=scene, light=light,
-                             profile=profile, reply_tts="记住了，保持安静" if profile == "SILENCE" else "已记住听歌偏好")
+                             profile=profile, custom_query=custom,
+                             reply_tts="记住了，保持安静" if profile == "SILENCE" else "已记住听歌偏好")
 
     for dimension, pattern, reply in (
         ("VOCAL_OFF", r"没人声|无人声|不要.*(?:人声|歌词)|去掉.*(?:人声|歌词)|人声太吵|纯器乐|换成纯音乐", "换成纯器乐"),
@@ -190,17 +218,10 @@ def local_route(utterance: str) -> RouteDecision:
             return RouteDecision(intent=Intent.PLAYBACK_CONTROL, action=action, reply_tts=reply)
     title = re.search(r"《([^》]+)》", utterance) or re.search(TITLES, text)
     track = (title.group(1) if title.lastindex else title.group()) if title else None
-    count = re.search(rf"({NUMBER})首", text)
-    if not profile and not track:
-        free_title = re.search(rf"(?:点播|点|放|来|听)(?:上|一曲|一首|{NUMBER}首|首)(.+?)(?:听听|吧|[。！!])?$", text)
-        if free_title:
-            track = free_title[1]
+    track = query or track
     standalone = any(re.fullmatch(pattern, text) for _, pattern in PROFILES)
     requested_music = re.search(r"放|播放|点播|听|来|给我|我要|换成|换到|^点|临时", text)
     if (profile or track or count) and (standalone or requested_music or text.startswith("《")):
-        requested_count = number(count[1]) if count else 1
-        if not 0 < requested_count <= MAX_SAFE_INTEGER:
-            return reject
         return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=profile, track=track,
                              track_count=requested_count, reply_tts="好，临时点播")
     if re.search(r"播放|继续|恢复|开始放歌", text):
@@ -213,7 +234,9 @@ SYSTEM_PROMPT = (
     "闲聊、天气、百科、算术、笑话一律 OUT_OF_SCOPE，reply_tts 为空。其余回复为至多15字中文短句。"
     "长期习惯、看书时保持安静等有条件的偏好用 LONG_TERM_PREF，未限定光照用 ANY。"
     "context_activity 只填用户指定的活动，提醒休息中的休息不是指定活动。"
-    "临时点歌用 ONE_SHOT_PLAY，track 仅填歌名关键词。邓紫棋用 gem_pop_rock，不插电用 gem_acoustic，"
+    "任意歌手或曲风的长期偏好必须填 custom_query，保留歌手名或风格词，例如看书时放王菲的歌："
+    "LONG_TERM_PREF、STUDY、custom_query=王菲。没有专属声场时可用 upbeat_pop。"
+    "临时点歌用 ONE_SHOT_PLAY，track 填完整搜索词，保留用户点名的歌手及歌名。邓紫棋用 gem_pop_rock，不插电用 gem_acoustic，"
     "周杰伦和晴天用 upbeat_pop。连续调节能量或人声用 TUNE_DIMENSION。"
     "雨声用 rain，柴火白噪音用 campfire，关闭环境音用 enabled=false。历史回播用 HISTORY_RECALL。"
     "专注计时单位为秒。安静书房交谈闪避开关用 QUIET_DUCKING_MODE。"
@@ -241,8 +264,11 @@ class LlmRouter:
                     response.raise_for_status()
                     content = response.json()["choices"][0]["message"]["content"]
                     decision = RouteDecision.model_validate_json(content)
-                    if BOUNDARY.search(re.sub(r"\s+", "", normalize("NFKC", text))):
+                    normalized = re.sub(r"\s+", "", normalize("NFKC", text))
+                    if BOUNDARY.search(normalized) and not NAMED_REQUEST.match(normalized):
                         return RouteDecision(intent=Intent.OUT_OF_SCOPE)
+                    if decision.intent == Intent.LONG_TERM_PREF and not decision.custom_query:
+                        decision.custom_query = local_route(text).custom_query
                     return decision
             except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, IndexError, KeyError):
                 if on_fallback:

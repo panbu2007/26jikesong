@@ -81,7 +81,7 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
             return (
               <g key={edge.from + edge.light + edge.to} className={updated ? "edge-updated" : ""}>
                 <title>
-                  {edge.from} × {edge.light} → {edge.to} · {edge.weight}
+                  {edge.from} × {edge.light} → {edge.custom_query || edge.to} · {edge.weight}
                 </title>
                 <path
                   d={path}
@@ -128,12 +128,16 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
           {targets.map((id, i) => {
             const y = ty(i),
               selected = id === active?.to;
+            const query = selected ? active?.custom_query : undefined;
+            const name = library?.profiles.find((p) => p.id === id)?.name || fallbackNames[i];
+            const label = query ? name + " · " + query : name;
             return (
               <g className={selected ? "target-node active" : "target-node"} key={id}>
+                <title>{label}</title>
                 <rect x="366" y={y - 12} width="146" height="25" rx="4" />
                 <circle cx="366" cy={y} r="3.2" />
                 <text x="377" y={y + 4} className="svg-target">
-                  {library?.profiles.find((p) => p.id === id)?.name || fallbackNames[i]}
+                  {Array.from(label).length > 11 ? Array.from(label).slice(0, 10).join("") + "…" : label}
                 </text>
                 {selected && <circle cx="501" cy={y} r="2.5" />}
               </g>

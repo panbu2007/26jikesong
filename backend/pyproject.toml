@@ -5,7 +5,7 @@ requires-python = ">=3.11,<3.12"
 dependencies = [
     "fastapi>=0.115,<1",
     "uvicorn[standard]>=0.34,<1",
-    "pydantic>=2.11,<3",
+    "pydantic>=2.12,<3",
     "python-dotenv>=1,<2",
     "pyserial>=3.5,<4",
     "edge-tts>=7.4.2",
@@ -14,6 +14,8 @@ dependencies = [
     "mediapipe==0.10.21",
     "opencv-python-headless>=4.10,<4.12",
     "numpy>=1.26,<2",
+    "pyncm",
+    "qrcode>=8.2",
 ]
 
 [dependency-groups]
@@ -25,6 +27,9 @@ dev = [
 package = false
 # The legacy solutions use core cv2 only. Install a single cv2 provider on the server.
 exclude-dependencies = ["opencv-contrib-python"]
+
+[tool.uv.sources]
+pyncm = { url = "https://files.pythonhosted.org/packages/58/f4/05d7a0116bd70dcef0f7214c0e9ee6a50a124525eaefc5c2bb0c5085f0b7/pyncm-1.8.1-py3-none-any.whl" }
 
 [tool.pytest.ini_options]
 pythonpath = [".."]

@@ -47,6 +47,12 @@ Brain = Literal["FAST_BRAIN", "SLOW_BRAIN"]
 ReflexAction = Literal["PAUSE_MUTE", "NEXT_TRACK"]
 
 
+class Track(Contract):
+    title: str
+    url: str
+    preview: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class SynapseEdge(Contract):
     from_activity: Activity = Field(alias="from")
     light: LightLevel | Literal["ANY"]
@@ -54,12 +60,15 @@ class SynapseEdge(Contract):
     weight: Fraction
     origin: str
     updated_at: str
+    custom_query: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    custom_tracks: list[Track] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class WorkingMemoryState(Contract):
     active: bool = False
     override_profile: SoundTarget | None = None
     override_track: str | None = None
+    resolved_track: Track | None = Field(default=None, exclude_if=lambda value: value is None)
     reason: str | None = None
     expires_after_tracks: int = Field(default=0, ge=0)
 
@@ -98,18 +107,17 @@ class OledStatePayload(Contract):
 
 
 class Esp32Telemetry(Contract):
-    event: Literal["HEARTBEAT", "ATTENTION_SPIKE", "ENCODER_TURN", "ENCODER_PRESS", "TOUCH_TAP"]
-    presence: bool
-    dist_cm: Distance
+    event: Literal["HEARTBEAT", "ATTENTION_SPIKE", "ENCODER_TURN", "ENCODER_PRESS", "TOUCH_TAP", "INPUT_STATE"]
+    presence: bool | None
+    dist_cm: Distance | None
     lux: Lux
     light_level: LightLevel
     vol: Percent
     tap_action: TapAction
-
-
-class Track(Contract):
-    title: str
-    url: str
+    raw_adc: Annotated[int, Field(strict=True, ge=0, le=4095)] | None = None
+    encoder_count: int | None = None
+    encoder_pressed: bool | None = None
+    touch_active: bool | None = None
 
 
 class PlaybackRecord(Contract):

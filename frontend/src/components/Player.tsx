@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { ClientMessage, Library, ProfileId, Snapshot } from "../contracts";
 import type { WebAudioEngine } from "../audio/WebAudioEngine";
+import NeteaseControl from "./NeteaseControl";
 
 interface Props {
   state: Snapshot;
@@ -57,13 +58,17 @@ export default function Player({ state, library, engine, online, send, rescan, w
     });
   };
   const stopIcon = state.playing && engine.enabled;
+  const track = state.current_track;
+  const source = !track || engine.synthFallback(track) ? "SYNTH · 合成音源"
+    : track.url.startsWith("/api/netease/stream/") ? "NCM · 网易云" : "LOCAL · 本地文件";
   return (
     <section className="panel player">
-      <header className="panel-head">
+      <header className="panel-head player-head">
         <h2>
           <AudioLines />
           双轨播放器
         </h2>
+        <NeteaseControl online={online} revision={state.library_revision} />
         <button
           className="text-action"
           disabled={scanning || !online}
@@ -95,9 +100,10 @@ export default function Player({ state, library, engine, online, send, rescan, w
               (state.current_profile === "SILENCE" ? "静音守护" : "等待曲库")}
           </strong>
           <span>
-            {state.current_track ? "本地音频" : "程序化音源"}
+            {state.current_profile === "SILENCE" ? "静音" : source}
+            {track?.preview && !engine.synthFallback(track) ? " · 试听" : ""}
             <b>·</b>
-            {state.playing ? "播放中" : "待播放"}
+            {state.playing ? engine.buffering ? "缓冲中" : "播放中" : "待播放"}
           </span>
         </div>
         <button

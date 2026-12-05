@@ -509,8 +509,8 @@ footer {
   padding-left: 16px;
   border-left: 1px solid var(--line);
 }
-.metrics > div:nth-child(-n + 2) {
-  border-bottom: 1px solid var(--line);
+.metrics > div:nth-child(n + 3) {
+  border-top: 1px solid var(--line);
 }
 .metrics label {
   gap: 6px;
@@ -533,12 +533,18 @@ footer {
   color: var(--dim);
   letter-spacing: 0;
 }
-.metrics .touch-val {
+.metrics .status-val {
   font-weight: 550;
   font-family: inherit;
   font-size: 17px;
   line-height: 25px;
   letter-spacing: 0.015em;
+}
+.metric-detail {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--muted);
 }
 .telemetry-note {
   padding: 8px 16px;
@@ -759,6 +765,42 @@ footer {
 .track-info b {
   padding: 0 6px;
 }
+.player-head { flex-wrap: wrap; }
+.player-head h2 { margin-right: auto; }
+.ncm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 55%;
+  padding: 4px 9px;
+  border: 1px solid #485342;
+  border-radius: 16px;
+  color: #ccdcba;
+  background: #242c24;
+  font-size: 11px;
+}
+.ncm-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ncm-pill svg { flex-shrink: 0; }
+.ncm-dialog {
+  margin: auto;
+  width: min(330px, calc(100vw - 32px));
+  padding: 0;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid #505b4c;
+  border-radius: 8px;
+  box-shadow: 0 18px 60px #0007;
+}
+.ncm-dialog::backdrop { background: #0a0d0bd6; }
+.ncm-content { padding: 20px; display: grid; gap: 14px; }
+.ncm-content header, .ncm-sync, .ncm-content h2 { display: flex; gap: 8px; align-items: center; }
+.ncm-content header, .ncm-sync { justify-content: space-between; }
+.ncm-content h2 { font-size: 16px; }
+.ncm-content p, .ncm-sync { font-size: 12px; color: var(--muted); }
+.ncm-content .ncm-account { color: var(--lime); }
+.ncm-login { display: grid; justify-items: center; gap: 10px; padding: 8px 0; }
+.ncm-login img { background: white; border-radius: 3px; }
+.ncm-sync { border-top: 1px solid var(--line); padding-top: 12px; }
 .play-button {
   display: grid;
   place-items: center;

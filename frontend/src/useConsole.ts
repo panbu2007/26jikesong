@@ -127,7 +127,7 @@ export function useConsole() {
     try {
       const res = await fetch("/api/library/rescan", { method: "POST" });
       if (!res.ok) throw Error();
-      setNotice("曲库已刷新");
+      setNotice("已刷新本地曲库，并请求网易云同步");
     } catch {
       setNotice("曲库刷新失败，请检查后端连接");
     }

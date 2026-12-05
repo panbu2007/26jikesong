@@ -8,7 +8,7 @@ import httpx
 from fastapi import FastAPI, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from . import schemas as s
@@ -17,6 +17,8 @@ from .core.state_machine import StateMachine
 from .hardware.serial_bridge import SerialBridge
 from .library_scanner import LibraryScanner
 from .memory.hippocampus import Hippocampus
+from .netease.client import NeteaseClient, Unavailable
+from .netease.routes import router as netease_routes
 from .voice.asr_tts import transcribe
 
 WS_DISCONNECT_ERRORS = (WebSocketDisconnect, RuntimeError, asyncio.CancelledError)
@@ -50,15 +52,23 @@ class Hub:
 
 def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "audio_library",
                memory_path: Path = DATA_DIR / "hippocampus.json", hardware: bool = True,
-               http_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+               http_transport: httpx.AsyncBaseTransport | None = None,
+               netease_client: NeteaseClient | None = None,
+               cdn_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or Settings.load()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         hub = Hub()
-        library = LibraryScanner(library_dir)
+        netease = netease_client or NeteaseClient(settings, memory_path.parent)
+        library = LibraryScanner(library_dir, netease.catalog)
         memory = Hippocampus(DATA_DIR / "innate_priors.json", memory_path, settings.DEFAULT_TRANSITION_MODE)
-        machine = StateMachine(settings, library, memory, hub.broadcast, http_transport)
+        machine = StateMachine(settings, library, memory, hub.broadcast, http_transport, netease)
+        netease.on_update = machine.refresh_library
+        netease.on_synced = machine.refresh_custom_pools
+        app.state.netease = netease
+        app.state.netease_cdn = httpx.AsyncClient(follow_redirects=True, transport=cdn_transport,
+                                                  timeout=httpx.Timeout(15, connect=4))
         bridge = SerialBridge(settings.ESP32_SERIAL_PORT, settings.ESP32_BAUDRATE)
         app.state.machine, app.state.hub = machine, hub
         machine.log("FAST_BRAIN", "状态总线就绪 · 等待 ESP32 心跳")
@@ -75,10 +85,11 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
 
         async def slow_brain():
             while True:
-                text, activity, pairing = await app.state.utterances.get()
-                await machine.route_utterance(text, activity, pairing)
+                args = await app.state.utterances.get()
+                await machine.route_utterance(*args)
 
         tasks = [asyncio.create_task(clock()), asyncio.create_task(slow_brain())]
+        netease.schedule_sync()
         if hardware:
             tasks.append(asyncio.create_task(bridge.run(
                 machine.on_serial, machine.disconnected, lambda: (machine.oled_revision, machine.state.oled_state))))
@@ -88,13 +99,20 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await netease.close()
+            await app.state.netease_cdn.aclose()
             await machine.vision.close()
             await machine.voice.close()
 
     app = FastAPI(title="SynapBox", version="0.1.0", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-                       allow_methods=["GET", "POST"], allow_headers=["*"])
+                       allow_methods=["GET", "HEAD", "POST"], allow_headers=["*"])
     app.mount("/audio", StaticFiles(directory=library_dir), name="audio")
+    app.include_router(netease_routes)
+
+    @app.exception_handler(Unavailable)
+    async def netease_unavailable(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/health")
     async def health():
@@ -118,13 +136,13 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         machine = app.state.machine
         if not machine.router.remote_enabled:
             return {"status": "browser_fallback", "reason": "no_api_key", "text": "", "route": None}
-        pairing, activity = machine.vision.capture(), machine.state.activity
+        pairing, activity, revision = machine.vision.capture(), machine.state.activity, machine.prior_revision
         try:
             text = await transcribe(settings, file, http_transport)
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, KeyError):
             machine.log("SLOW_BRAIN", "语音转写暂不可用 · 切换浏览器识别或文本输入")
             return {"status": "browser_fallback", "reason": "asr_unavailable", "text": "", "route": None}
-        return {"status": "ok", "text": text, "route": await machine.route_utterance(text, activity, pairing)}
+        return {"status": "ok", "text": text, "route": await machine.route_utterance(text, activity, pairing, revision)}
 
     @app.get("/api/voice/tts")
     async def voice_output(text: Annotated[str, Query(min_length=1, max_length=15, pattern=r"\S")]):
@@ -140,17 +158,9 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
     @app.post("/api/library/rescan", response_model=s.AudioLibrary)
     async def rescan():
         machine = app.state.machine
-        library = machine.library.rescan()
-        machine.state.library_revision += 1
-        if not machine.state.playing:
-            profile = machine.state.current_profile
-            working = machine.state.working_memory
-            _, match = machine.library.match_track(working.override_track if working.active else None, profile)
-            machine.state.current_track = match or machine.library.next_track(profile)
-            machine.state.oled_state.title = machine.library.title(profile, machine.state.current_track)
-        count = sum(len(p.tracks) for p in library.profiles) + len(library.ambient_tracks)
-        machine.log("FAST_BRAIN", f"曲库已刷新 · {count} 个本地音频文件")
-        machine.snapshot()
+        library = machine.refresh_library()
+        app.state.netease.schedule_sync()
+        machine.log("FAST_BRAIN", "已重新扫描本地曲库")
         return library
 
     @app.websocket("/ws")
@@ -179,9 +189,9 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
                     error = exc.errors(include_input=False, include_url=False)[0]
                     machine.log("FAST_BRAIN", f"消息校验失败 · {error['loc']} {error['type']}")
                     continue
-                if isinstance(message, s.UserUtterance) and machine.router.remote_enabled:
+                if isinstance(message, s.UserUtterance) and (machine.router.remote_enabled or app.state.netease.enabled):
                     app.state.utterances.put_nowait((message.payload.text.strip(), machine.state.activity,
-                                                     machine.vision.capture()))
+                                                     machine.vision.capture(), machine.prior_revision))
                 else:
                     await machine.handle(message)
 
