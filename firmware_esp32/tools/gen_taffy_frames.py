@@ -460,6 +460,12 @@ def load_font(size):
     return ImageFont.load_default()
 
 
+def _fill(page, start, end, body):
+    a = page.index(start) + len(start)
+    b = page.index(end, a)
+    return page[:a] + body + page[b:]
+
+
 def save_previews(frames):
     PREVIEW.mkdir(parents=True, exist_ok=True)
     scale = 4
@@ -484,29 +490,19 @@ def save_previews(frames):
         big[0].save(PREVIEW / gif_name, save_all=True, append_images=big[1:], duration=interval, loop=0, disposal=2)
         gifs.append((gif_name, label, name))
     sheet.save(PREVIEW / "poses.png")
-    cards = "\n".join(
-        '<figure><img src="%s" alt="%s"><figcaption>%s · %s</figcaption></figure>' % (src, label, label, name)
+    buttons = "\n".join(
+        '<button type="button" data-i="%d">%s</button>' % (i, label)
+        for i, (_src, label, _name) in enumerate(gifs)
+    )
+    data = ",\n".join(
+        '  {name:"%s",label:"%s",file:"%s"}' % (name, label, src)
         for src, label, name in gifs
     )
-    html = """<!DOCTYPE html>
-<meta charset="utf-8">
-<title>塔菲 OLED 表情</title>
-<style>
-  body { margin: 0; background: #111; color: #f2f2f2; font-family: "PingFang SC", sans-serif; }
-  h1 { font-size: 20px; font-weight: 600; padding: 20px 24px 0; }
-  p { color: #aaa; padding: 0 24px 8px; }
-  .grid { display: flex; flex-wrap: wrap; gap: 18px; padding: 8px 24px 32px; }
-  figure { margin: 0; }
-  img { width: 384px; height: 192px; background: #000; image-rendering: pixelated; border-radius: 8px; }
-  figcaption { padding-top: 6px; font-size: 14px; }
-</style>
-<h1>塔菲 · 128×64 表情</h1>
-<p>黑底白像素，和 OLED 上的点一致。每张图都在循环。</p>
-<div class="grid">
-%s
-</div>
-""" % cards
-    (PREVIEW / "index.html").write_text(html, encoding="utf-8")
+    page_path = PREVIEW / "index.html"
+    page = page_path.read_text(encoding="utf-8")
+    page = _fill(page, "<!-- buttons -->", "<!-- /buttons -->", "\n" + buttons + "\n")
+    page = _fill(page, "/* faces */", "/* /faces */", "\n" + data + "\n")
+    page_path.write_text(page, encoding="utf-8")
 
 
 def main():

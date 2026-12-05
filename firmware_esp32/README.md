@@ -48,7 +48,7 @@
 python3 firmware_esp32/tools/gen_taffy_frames.py
 ```
 
-预览打开 `firmware_esp32/preview/index.html`。
+本机预览：用浏览器打开 `firmware_esp32/preview/index.html`。页面按 2.8 秒轮播，点表情或按数字键会停在那一帧动画上。
 
 上板：把 `taffy_catalog.py`、`taffy_face.py`、`taffy_frames.bin`、`taffy_demo.py` 传到设备根目录（显示驱动仍用原来的 `oled_composer.py` 和 `vendor/`）。Thonny 打开 `taffy_demo.py` 按 F5。默认每 2.8 秒换一种表情。在 Shell 里输入上表的中文或英文就停在那一帧动画上，输入 `循环` 恢复轮播。
 

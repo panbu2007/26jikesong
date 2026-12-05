@@ -1,26 +1,114 @@
 <!DOCTYPE html>
+<html lang="zh-CN">
+<head>
 <meta charset="utf-8">
-<title>塔菲 OLED 表情</title>
+<title>塔菲 OLED 预览</title>
 <style>
-  body { margin: 0; background: #111; color: #f2f2f2; font-family: "PingFang SC", sans-serif; }
-  h1 { font-size: 20px; font-weight: 600; padding: 20px 24px 0; }
-  p { color: #aaa; padding: 0 24px 8px; }
-  .grid { display: flex; flex-wrap: wrap; gap: 18px; padding: 8px 24px 32px; }
-  figure { margin: 0; }
-  img { width: 384px; height: 192px; background: #000; image-rendering: pixelated; border-radius: 8px; }
-  figcaption { padding-top: 6px; font-size: 14px; }
+  body { margin: 0; min-height: 100vh; background: #17191c; color: #f3efe6;
+    font-family: "PingFang SC", "Hiragino Sans GB", sans-serif;
+    display: flex; flex-direction: column; align-items: center; }
+  h1 { font-size: 18px; font-weight: 600; margin: 28px 0 6px; }
+  .sub { margin: 0 0 20px; color: #9b968c; font-size: 13px; }
+  .device { background: #2b2e33; border-radius: 18px; padding: 18px 18px 12px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.35); }
+  .screen { width: min(768px, 92vw); aspect-ratio: 2 / 1; background: #000; border-radius: 4px; overflow: hidden; }
+  .screen img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .status { display: flex; justify-content: space-between; gap: 16px; margin-top: 10px;
+    font-size: 13px; color: #d5d0c6; }
+  .keys { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+    width: min(768px, 92vw); margin: 18px 0 8px; }
+  button { font: inherit; color: #f3efe6; background: #2b2e33; border: 1px solid #444954;
+    border-radius: 999px; padding: 8px 14px; cursor: pointer; }
+  button.on { background: #f3efe6; color: #17191c; border-color: #f3efe6; }
+  .hint { color: #7e7a72; font-size: 12px; margin: 0 16px 28px; text-align: center; }
 </style>
-<h1>塔菲 · 128×64 表情</h1>
-<p>黑底白像素，和 OLED 上的点一致。每张图都在循环。</p>
-<div class="grid">
-<figure><img src="idle.gif" alt="平静"><figcaption>平静 · idle</figcaption></figure>
-<figure><img src="smile.gif" alt="笑"><figcaption>笑 · smile</figcaption></figure>
-<figure><img src="angry.gif" alt="生气"><figcaption>生气 · angry</figcaption></figure>
-<figure><img src="cry.gif" alt="哭"><figcaption>哭 · cry</figcaption></figure>
-<figure><img src="pout.gif" alt="委屈"><figcaption>委屈 · pout</figcaption></figure>
-<figure><img src="surprise.gif" alt="惊讶"><figcaption>惊讶 · surprise</figcaption></figure>
-<figure><img src="love.gif" alt="喜欢"><figcaption>喜欢 · love</figcaption></figure>
-<figure><img src="dizzy.gif" alt="晕"><figcaption>晕 · dizzy</figcaption></figure>
-<figure><img src="wink.gif" alt="眨眼"><figcaption>眨眼 · wink</figcaption></figure>
-<figure><img src="shy.gif" alt="害羞"><figcaption>害羞 · shy</figcaption></figure>
+</head>
+<body>
+<h1>塔菲 · 128×64</h1>
+<p class="sub">本机预览，像素和开发板上的逐帧动画是同一套。</p>
+<div class="device">
+  <div class="screen"><img id="oled" alt=""></div>
+  <div class="status"><span id="label"></span><span id="mode">轮播</span></div>
 </div>
+<div class="keys">
+<!-- buttons -->
+<button type="button" data-i="0">平静</button>
+<button type="button" data-i="1">笑</button>
+<button type="button" data-i="2">生气</button>
+<button type="button" data-i="3">哭</button>
+<button type="button" data-i="4">委屈</button>
+<button type="button" data-i="5">惊讶</button>
+<button type="button" data-i="6">喜欢</button>
+<button type="button" data-i="7">晕</button>
+<button type="button" data-i="8">眨眼</button>
+<button type="button" data-i="9">害羞</button>
+<!-- /buttons -->
+  <button type="button" id="auto">循环</button>
+</div>
+<p class="hint">默认每 2.8 秒切换，和板上的 taffy_demo.py 一样。点一个表情会停住，点「循环」或按 A 恢复。数字键 1–9、0 对应上面的顺序。</p>
+<script>
+const FACES = [
+/* faces */
+  {name:"idle",label:"平静",file:"idle.gif"},
+  {name:"smile",label:"笑",file:"smile.gif"},
+  {name:"angry",label:"生气",file:"angry.gif"},
+  {name:"cry",label:"哭",file:"cry.gif"},
+  {name:"pout",label:"委屈",file:"pout.gif"},
+  {name:"surprise",label:"惊讶",file:"surprise.gif"},
+  {name:"love",label:"喜欢",file:"love.gif"},
+  {name:"dizzy",label:"晕",file:"dizzy.gif"},
+  {name:"wink",label:"眨眼",file:"wink.gif"},
+  {name:"shy",label:"害羞",file:"shy.gif"}
+/* /faces */
+];
+const HOLD = 2800;
+const img = document.getElementById("oled");
+const label = document.getElementById("label");
+const mode = document.getElementById("mode");
+let index = 0;
+let manual = false;
+let timer = 0;
+function show(i, fromAuto) {
+  index = (i + FACES.length) % FACES.length;
+  const face = FACES[index];
+  if (img.getAttribute("src") !== face.file) img.src = face.file;
+  img.alt = face.label;
+  label.textContent = face.label + "  ·  " + face.name;
+  document.querySelectorAll("button[data-i]").forEach((btn) => {
+    btn.classList.toggle("on", Number(btn.dataset.i) === index);
+  });
+  if (!fromAuto) {
+    manual = true;
+    mode.textContent = "停在这个表情";
+  }
+  arm();
+}
+function arm() {
+  clearTimeout(timer);
+  if (!manual) timer = setTimeout(() => show(index + 1, true), HOLD);
+}
+document.querySelectorAll("button[data-i]").forEach((btn) => {
+  btn.addEventListener("click", () => show(Number(btn.dataset.i), false));
+});
+document.getElementById("auto").addEventListener("click", () => {
+  manual = false;
+  mode.textContent = "轮播";
+  show(index, true);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key >= "1" && event.key <= "9") show(Number(event.key) - 1, false);
+  else if (event.key === "0") show(9, false);
+  else if (event.key === "a" || event.key === "A") {
+    manual = false;
+    mode.textContent = "轮播";
+    show(index, true);
+  }
+});
+const preset = new URLSearchParams(location.search).get("face");
+const found = FACES.findIndex((face) => face.name === preset || face.label === preset);
+if (found >= 0) show(found, false);
+else show(0, true);
+</script>
+</body>
+</html>
