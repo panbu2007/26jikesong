@@ -1,25 +1,239 @@
+"""The cloud and offline parsers share one validated acoustic command vocabulary."""
+import asyncio
+import json
+import re
+from collections.abc import Callable
 from enum import StrEnum
+from typing import Literal
+from unicodedata import normalize
+
+import httpx
+from pydantic import Field, model_validator
+
+from .. import schemas as s
+from ..config import Settings
 
 
 class Intent(StrEnum):
-    PAUSE = "pause"
-    RESUME = "resume"
-    NEXT = "next"
-    RAIN_ON = "rain_on"
-    RAIN_OFF = "rain_off"
-    UNKNOWN = "unknown"
+    LONG_TERM_PREF = "LONG_TERM_PREF"
+    ONE_SHOT_PLAY = "ONE_SHOT_PLAY"
+    TUNE_DIMENSION = "TUNE_DIMENSION"
+    AMBIENT_CONTROL = "AMBIENT_CONTROL"
+    HISTORY_RECALL = "HISTORY_RECALL"
+    FOCUS_TIMER = "FOCUS_TIMER"
+    QUIET_DUCKING_MODE = "QUIET_DUCKING_MODE"
+    PLAYBACK_CONTROL = "PLAYBACK_CONTROL"
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"
+
+
+class RouteDecision(s.Contract):
+    intent: Intent
+    context_activity: s.Activity | None = None
+    light: s.LightLevel | Literal["ANY"] = "ANY"
+    persistence: Literal["long_term", "one_shot"] | None = None
+    profile: s.SoundTarget | None = None
+    track: str | None = Field(default=None, max_length=256)
+    track_count: int = Field(default=1, ge=1)
+    dimension: Literal["ENERGY_UP", "ENERGY_DOWN", "VOCAL_ON", "VOCAL_OFF"] | None = None
+    ambient_layer: s.AmbientId | None = None
+    enabled: bool | None = None
+    action: Literal["PAUSE", "RESUME", "NEXT", "VOLUME_UP", "VOLUME_DOWN", "START", "CANCEL"] | None = None
+    seconds: int | None = Field(default=None, gt=0)
+    reply_tts: str = ""
+
+    @model_validator(mode="after")
+    def validate_command(self):
+        intent = self.intent
+        if intent == Intent.LONG_TERM_PREF:
+            if self.profile is None:
+                raise ValueError("长期偏好需要声场")
+            self.persistence = "long_term"
+        elif intent == Intent.ONE_SHOT_PLAY:
+            if self.profile == "SILENCE" or not (self.profile or self.track):
+                raise ValueError("点播需要曲目或声场")
+            self.persistence = "one_shot"
+        elif intent == Intent.TUNE_DIMENSION and not self.dimension:
+            raise ValueError("缺少调音方向")
+        elif intent == Intent.AMBIENT_CONTROL:
+            if self.enabled is None or (self.enabled and not self.ambient_layer):
+                raise ValueError("缺少环境音操作")
+        elif intent == Intent.FOCUS_TIMER:
+            if self.action not in ("START", "CANCEL") or (self.action == "START" and not self.seconds):
+                raise ValueError("缺少计时操作或时长")
+        elif intent == Intent.QUIET_DUCKING_MODE and self.enabled is None:
+            raise ValueError("缺少模式开关")
+        elif intent == Intent.PLAYBACK_CONTROL and self.action not in (
+                "PAUSE", "RESUME", "NEXT", "VOLUME_UP", "VOLUME_DOWN"):
+            raise ValueError("缺少播控操作")
+        self.reply_tts = "" if intent == Intent.OUT_OF_SCOPE else self.reply_tts.strip()[:15]
+        return self
+
+
+SCENES = (
+    (s.Activity.STUDY, r"看书|读书|阅读|学习|写字|书写|自习|复习|写作业|做题"),
+    (s.Activity.GAMING, r"游戏|手柄|电竞"),
+    (s.Activity.CODING, r"代码|编程|编码|办公|键盘|工作"),
+    (s.Activity.RELAX, r"休息|放松|靠椅|休闲"),
+)
+PROFILES = (
+    ("gem_pop_rock", r"邓紫棋|g\.?e\.?m\.?|光年之外|泡沫"),
+    ("gem_acoustic", r"不插电|弹唱|喜欢你|后会无期"),
+    ("upbeat_pop", r"周杰伦|晴天|稻香|流行|摇滚"),
+    ("piano_calm", r"钢琴|纯音乐|纯器乐|轻音乐"),
+    ("epic_battle", r"电子|电音|战斗配乐"),
+    ("acoustic_jazz", r"爵士|木吉他|原声吉他"),
+    ("lofi_beats", r"lo[-‐‑–]?fi|低保真"),
+    ("SILENCE", r"安静|静音|无声|不要放歌|不放音乐|别放音乐"),
+)
+DIGITS = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"〇": 0, "两": 2}
+NUMBER = r"(?:\d+|[零〇一二两三四五六七八九十百千万]+)"
+TIME = re.compile(rf"({NUMBER}|半)(个?小时|分钟|分(?!钟)|秒钟?)")
+TITLES = r"光年之外|晴天|泡沫|稻香|喜欢你|后会无期"
+OFF = r"关掉|关闭|取消|停止|停掉|不要|去掉|撤掉|关了|关上|关.{0,2}声"
+BOUNDARY = re.compile(r"天气|气温|百科|新闻|股票|股价|笑话|算术|计算一下|聊聊天|陪我聊|下雨吗|会下雨|"
+                      r"(?:\d+|[一二三四五六七八九十]+)[加减乘除+\-*/×÷](?:\d+|[一二三四五六七八九十]+)")
+
+
+def number(value: str) -> int:
+    if value.isdecimal():
+        return int(value)
+    if all(c in DIGITS for c in value):
+        return int("".join(str(DIGITS[c]) for c in value))
+    total = group = digit = 0
+    for c in value:
+        if c in DIGITS:
+            digit = DIGITS[c]
+        elif c == "万":
+            total += (group + digit) * 10000
+            group = digit = 0
+        else:
+            group += (digit or 1) * {"十": 10, "百": 100, "千": 1000}[c]
+            digit = 0
+    return total + group + digit
+
+
+def activity(text: str) -> s.Activity | None:
+    return next((scene for scene, pattern in SCENES if re.search(pattern, text)), None)
+
+
+def local_route(utterance: str) -> RouteDecision:
+    text = re.sub(r"\s+", "", normalize("NFKC", utterance).lower())
+    reject = RouteDecision(intent=Intent.OUT_OF_SCOPE)
+    if BOUNDARY.search(text):
+        return reject
+
+    scene = activity(text)
+    closing = bool(re.search(OFF, text))
+    if re.search(r"安静书房|交谈闪避|书房模式|对话闪避", text):
+        return RouteDecision(intent=Intent.QUIET_DUCKING_MODE, enabled=not closing,
+                             reply_tts="已关闭交谈闪避" if closing else "已开启交谈闪避")
+    durations = TIME.findall(text)
+    if re.search(r"专注|计时|倒计时|番茄钟", text) or (durations and re.search(r"提醒|叫我|喊我|后休息", text)):
+        if closing:
+            return RouteDecision(intent=Intent.FOCUS_TIMER, action="CANCEL", reply_tts="计时已取消")
+        seconds = 0
+        for amount, unit in durations:
+            scale = 3600 if "小时" in unit else 60 if "分" in unit else 1
+            seconds += int((0.5 if amount == "半" else number(amount)) * scale)
+        if not durations and re.search(r"开启|开始|打开|启动", text):
+            seconds = 25 * 60
+        if seconds > 0:
+            work = re.split(r"(?:到点|然后|后)?(?:提醒|叫我|喊我)|后休息", text)[0]
+            return RouteDecision(intent=Intent.FOCUS_TIMER, action="START", seconds=seconds,
+                                 context_activity=activity(work), reply_tts="专注计时开始")
+        return reject
+    if re.search(r"刚才|刚刚|之前|方才|上一回|换回", text) and re.search(r"放|听|歌|那首|那曲|换回", text):
+        return RouteDecision(intent=Intent.HISTORY_RECALL, context_activity=scene, reply_tts="换回刚才那首")
+    layers = list(re.finditer(r"雨声|下雨|篝火|营火|柴火|壁炉|白噪[声音]|环境音|背景音效", text))
+    if layers:
+        name = layers[-1].group()
+        layer = "rain" if name in ("雨声", "下雨") else "campfire"
+        if closing and len(layers) > 1 and re.search(r"换成|切到|改成|开启|打开", text[layers[-2].end():]):
+            closing = False
+        if closing or name not in ("环境音", "背景音效"):
+            return RouteDecision(intent=Intent.AMBIENT_CONTROL, enabled=not closing, ambient_layer=None if closing else layer,
+                                 reply_tts="环境音已关闭" if closing else ("已叠加雨声" if layer == "rain" else "已点起壁炉"))
+
+    requested = [(m.start(), profile) for profile, pattern in PROFILES for m in re.finditer(pattern, text)]
+    profile = max(requested)[1] if requested else None
+    dark = re.search(r"暗光|晚上|夜间|夜里|深夜|关灯|黑暗", text)
+    bright = re.search(r"亮光|明亮|白天|开灯|亮灯", text)
+    light = "DARK" if dark else "BRIGHT" if bright else "ANY"
+    temporary = re.search(r"临时|现在|这次|先放|先来|只听", text)
+    habit = re.search(r"以后|今后|每次|总是|习惯|默认|记住|往后", text)
+    if profile and (habit or ((scene or dark or bright) and not temporary)):
+        return RouteDecision(intent=Intent.LONG_TERM_PREF, context_activity=scene, light=light,
+                             profile=profile, reply_tts="记住了，保持安静" if profile == "SILENCE" else "已记住听歌偏好")
+
+    for dimension, pattern, reply in (
+        ("VOCAL_OFF", r"没人声|无人声|不要.*(?:人声|歌词)|去掉.*(?:人声|歌词)|人声太吵|纯器乐|换成纯音乐", "换成纯器乐"),
+        ("VOCAL_ON", r"(?:来|要|加|带|有|换).{0,4}人声", "加一点人声"),
+        ("ENERGY_UP", r"轻快|欢快|燃一点|燃些|更燃|高燃|鼓点|节奏.*(?:快|强)|能量.*(?:高|提)", "节奏轻快一点"),
+        ("ENERGY_DOWN", r"舒缓|慢一点|慢些|柔和|放慢|能量.*(?:低|降)", "节奏放缓一点"),
+    ):
+        if re.search(pattern, text):
+            return RouteDecision(intent=Intent.TUNE_DIMENSION, dimension=dimension, reply_tts=reply)
+
+    for action, pattern, reply in (
+        ("VOLUME_UP", r"(?:音量|声音).*(?:高|大|加|升)|大声[点些]|调高音量", "音量已调高"),
+        ("VOLUME_DOWN", r"(?:音量|声音).*(?:低|小|减|降)|小声[点些]|调低音量", "音量已调低"),
+        ("NEXT", r"下一首|切歌|换一首|下首", "换下一首"),
+        ("PAUSE", r"暂停|停一下|停播|嘘|别放了|不要放了|静音|安静", "已暂停"),
+    ):
+        if re.search(pattern, text):
+            return RouteDecision(intent=Intent.PLAYBACK_CONTROL, action=action, reply_tts=reply)
+    title = re.search(r"《([^》]+)》", utterance) or re.search(TITLES, text)
+    track = (title.group(1) if title.lastindex else title.group()) if title else None
+    count = re.search(rf"({NUMBER})首", text)
+    if not profile and not track:
+        free_title = re.search(rf"(?:点播|点|放|来|听)(?:上|一曲|一首|{NUMBER}首|首)(.+?)(?:听听|吧|[。！!])?$", text)
+        if free_title:
+            track = free_title[1]
+    if profile or track or count:
+        return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=profile or "upbeat_pop", track=track,
+                             track_count=max(1, number(count[1])) if count else 1, reply_tts="好，临时点播")
+    if re.search(r"播放|继续|恢复|开始放歌", text):
+        return RouteDecision(intent=Intent.PLAYBACK_CONTROL, action="RESUME", reply_tts="继续播放")
+    return reject
+
+
+SYSTEM_PROMPT = (
+    "你是桌面音箱的声学路由器。只输出符合下面 schema 的单个 JSON 对象。"
+    "闲聊、天气、百科、算术、笑话一律 OUT_OF_SCOPE，reply_tts 为空。其余回复为至多15字中文短句。"
+    "长期习惯、看书时保持安静等有条件的偏好用 LONG_TERM_PREF，未限定光照用 ANY。"
+    "context_activity 只填用户指定的活动，提醒休息中的休息不是指定活动。"
+    "临时点歌用 ONE_SHOT_PLAY，track 仅填歌名关键词。邓紫棋用 gem_pop_rock，不插电用 gem_acoustic，"
+    "周杰伦和晴天用 upbeat_pop。连续调节能量或人声用 TUNE_DIMENSION。"
+    "雨声用 rain，柴火白噪音用 campfire，关闭环境音用 enabled=false。历史回播用 HISTORY_RECALL。"
+    "专注计时单位为秒。安静书房交谈闪避开关用 QUIET_DUCKING_MODE。"
+    + json.dumps(RouteDecision.model_json_schema(), ensure_ascii=False)
+)
 
 
 class LlmRouter:
-    """Deterministic local text adapter for this checkpoint. Cloud routing plugs in here."""
-    def route(self, text: str) -> Intent:
-        for intent, phrases in (
-            (Intent.RAIN_OFF, ("关掉雨声", "关闭雨声", "停止雨声")),
-            (Intent.RAIN_ON, ("雨声", "下雨")),
-            (Intent.NEXT, ("下一首", "切歌")),
-            (Intent.PAUSE, ("暂停", "静音", "别放了")),
-            (Intent.RESUME, ("播放", "继续", "恢复")),
-        ):
-            if any(phrase in text for phrase in phrases):
-                return intent
-        return Intent.UNKNOWN
+    def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
+        self.settings, self.transport = settings, transport
+
+    @property
+    def remote_enabled(self) -> bool:
+        return bool(self.settings.LLM_API_KEY.get_secret_value().strip())
+
+    async def route(self, text: str, on_fallback: Callable[[], None] | None = None) -> RouteDecision:
+        if self.remote_enabled:
+            try:
+                async with asyncio.timeout(6), httpx.AsyncClient(timeout=6, transport=self.transport) as client:
+                    response = await client.post(self.settings.LLM_API_BASE.rstrip("/") + "/chat/completions",
+                        headers={"Authorization": "Bearer " + self.settings.LLM_API_KEY.get_secret_value()},
+                        json={"model": self.settings.LLM_MODEL, "temperature": 0,
+                              "response_format": {"type": "json_object"},
+                              "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}]})
+                    response.raise_for_status()
+                    content = response.json()["choices"][0]["message"]["content"]
+                    decision = RouteDecision.model_validate_json(content)
+                    if BOUNDARY.search(re.sub(r"\s+", "", normalize("NFKC", text))):
+                        return RouteDecision(intent=Intent.OUT_OF_SCOPE)
+                    return decision
+            except (httpx.HTTPError, TimeoutError, ValueError, TypeError, IndexError, KeyError):
+                if on_fallback:
+                    on_fallback()
+        return local_route(text)

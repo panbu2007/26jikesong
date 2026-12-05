@@ -50,6 +50,7 @@ class SerialBridge:
                     buffer = bytearray()
                     last_rx = monotonic()
                     next_tx, sent_revision = 0.0, -1
+                    sent_prefs = None
                     while monotonic() - last_rx < 2.5:
                         buffer.extend(handle.read(min(handle.in_waiting, 8192)))
                         while b"\n" in buffer:
@@ -67,11 +68,15 @@ class SerialBridge:
                             revision, oled = output()
                         if self.port and (monotonic() >= next_tx or revision != sent_revision):
                             if sent_revision == revision:
-                                oled = oled.model_copy(update={"one_shot_anim": "none", "save_prefs": None})
+                                oled = oled.model_copy(update={"one_shot_anim": "none"})
+                            if oled.save_prefs == sent_prefs:
+                                oled = oled.model_copy(update={"save_prefs": None})
                             # ASCII escaping also works on MicroPython ports exposing a text-only REPL stream.
                             data = json.dumps(oled.model_dump(mode="json"), ensure_ascii=True,
                                               separators=(",", ":")).encode("ascii") + b"\n"
                             await asyncio.to_thread(handle.write, data)
+                            if oled.save_prefs is not None:
+                                sent_prefs = oled.save_prefs
                             sent_revision, next_tx = revision, monotonic() + 1 / 12
                         await asyncio.sleep(0.008)
                 except (OSError, serial.SerialException):

@@ -1,7 +1,8 @@
 from pathlib import Path
+from unicodedata import normalize
 from urllib.parse import quote
 
-from .schemas import AudioLibrary, SoundTarget, Track
+from .schemas import AudioLibrary, ProfileId, SoundTarget, Track
 
 EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac"}
 
@@ -44,3 +45,26 @@ class LibraryScanner:
         if track:
             return track.title
         return next((p.name for p in self.library.profiles if p.id == profile), "静音守护")
+
+    def match_track(self, query: str | None, preferred: SoundTarget) -> tuple[SoundTarget, Track | None]:
+        def key(text: str) -> str:
+            return "".join(c for c in normalize("NFKC", text).casefold() if c.isalnum())
+
+        needle = key(query or "")
+        if needle:
+            profiles = sorted(self.library.profiles, key=lambda p: p.id != preferred)
+            for profile in profiles:
+                for track in profile.tracks:
+                    if needle in key(track.title):
+                        return profile.id, track
+        return preferred, None
+
+    def tune(self, current: SoundTarget, dimension: str) -> ProfileId:
+        profiles = self.library.profiles
+        base = next((p for p in profiles if p.id == current), profiles[0])
+        if dimension in ("VOCAL_ON", "VOCAL_OFF"):
+            candidates = [p for p in profiles if p.vocal == (dimension == "VOCAL_ON")]
+        else:
+            direction = 1 if dimension == "ENERGY_UP" else -1
+            candidates = [p for p in profiles if (p.energy - base.energy) * direction > 0]
+        return min(candidates, key=lambda p: abs(p.energy - base.energy), default=base).id

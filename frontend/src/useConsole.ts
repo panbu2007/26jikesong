@@ -79,7 +79,7 @@ export function useConsole() {
         libraryVersion = -1;
         // Silence a disconnected tab; the next handshake reconciles current playback.
         if (latest.current && catalog.current)
-          engine.sync({ ...latest.current, playing: false, rain_enabled: false }, catalog.current);
+          engine.sync({ ...latest.current, playing: false, rain_enabled: false, ambient_layer: null }, catalog.current);
         retry = window.setTimeout(connect, delay);
         delay = Math.min(delay * 2, 4000);
       };

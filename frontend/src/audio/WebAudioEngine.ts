@@ -1,10 +1,15 @@
-import type { AudioCommand, Library, Profile, Snapshot, Spectrum, Track } from "../contracts";
+import type { AmbientId, AudioCommand, Chime, Library, Profile, Snapshot, Spectrum, Track } from "../contracts";
 
 type Voice = { gain: GainNode; stop: () => void; media?: HTMLAudioElement };
 type Playing = { key: string; voice: Voice; began: number };
 
 function ramp(param: AudioParam, target: number, now: number, duration: number) {
-  param.cancelAndHoldAtTime(now);
+  if (typeof param.cancelAndHoldAtTime === "function") param.cancelAndHoldAtTime(now);
+  else {
+    const current = param.value;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(current, now);
+  }
   param.linearRampToValueAtTime(target, now + Math.max(0.015, duration));
 }
 
@@ -21,6 +26,10 @@ export class WebAudioEngine {
   private audition?: Voice;
   private auditionTimeout = 0;
   private duck = 1;
+  private feedback?: AbortController;
+  private feedbackSounding = false;
+  private quietMonitor?: AbortController;
+  private conversation = false;
   onFinished: (seconds: number) => void = () => {};
   onNotice: (text: string) => void = () => {};
 
@@ -28,7 +37,7 @@ export class WebAudioEngine {
     return this.ctx?.state === "running";
   }
   get sounding() {
-    return !!(this.active || this.audition || this.ambient);
+    return !!(this.active || this.audition || this.ambient || this.feedbackSounding);
   }
 
   async unlock() {
@@ -59,7 +68,7 @@ export class WebAudioEngine {
     window.setTimeout(() => voice.stop(), duration * 1000 + 40);
   }
 
-  private synth(profile: Profile, bus: AudioNode): Voice {
+  private synth(profile: Profile, bus: AudioNode, ended?: () => void, elapsed = 0): Voice {
     const ctx = this.ctx!;
     const voice = this.channel(bus);
     const filter = ctx.createBiquadFilter();
@@ -67,10 +76,18 @@ export class WebAudioEngine {
     filter.frequency.value = profile.synth.cutoff_hz;
     filter.connect(voice.gain);
     const step = 30 / profile.synth.bpm;
+    // Eight bars form a finite track, including when the entire catalog is synthesized.
+    const end = ctx.currentTime + Math.max(0, 64 * step - elapsed);
+    let completed = false;
     let beat = 0,
       next = ctx.currentTime + 0.015;
     const schedule = () => {
-      if (ctx.state !== "running") return;
+      if (ctx.state !== "running" || completed) return;
+      if (ended && ctx.currentTime >= end) {
+        completed = true;
+        ended();
+        return;
+      }
       next = Math.max(next, ctx.currentTime);
       while (next < ctx.currentTime + 0.18) {
         const osc = ctx.createOscillator(),
@@ -153,21 +170,22 @@ export class WebAudioEngine {
     this.rest = undefined;
     const previous = this.active;
     this.retire(previous?.voice, duration);
+    let playing: Playing;
     const ended = () => {
-      if (this.active?.voice === voice) this.onFinished(this.elapsed());
+      if (this.active === playing) this.onFinished(this.elapsed());
     };
     const failed = () => {
       if (this.active?.voice !== voice) return;
       voice.stop();
-      const fallback = this.synth(profile, this.music!);
+      const fallback = this.synth(profile, this.music!, ended, start);
       this.active.voice = fallback;
       ramp(fallback.gain.gain, 1, this.ctx!.currentTime, 0.15);
       this.onNotice("文件暂不可播放，已切换合成音色");
     };
     const voice = track
       ? this.file(track, this.music!, false, ended, failed, start)
-      : this.synth(profile, this.music!);
-    this.active = { key, voice, began: performance.now() - start * 1000 };
+      : this.synth(profile, this.music!, ended, start);
+    this.active = playing = { key, voice, began: performance.now() - start * 1000 };
     ramp(voice.gain.gain, 1, this.ctx!.currentTime, duration);
   }
 
@@ -178,15 +196,21 @@ export class WebAudioEngine {
     );
   }
 
-  private noise(): Voice {
+  private noise(layer: AmbientId): Voice {
     const ctx = this.ctx!,
       voice = this.channel(this.master!);
     const buffer = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
     const samples = buffer.getChannelData(0);
     let last = 0;
+    let crackle = 0;
     for (let i = 0; i < samples.length; i++) {
-      last = (last + 0.16 * (Math.random() * 2 - 1)) / 1.02;
-      samples[i] = last * 0.8;
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.16 * white) / 1.02;
+      if (layer === "campfire") {
+        if (Math.random() < 7 / ctx.sampleRate) crackle = 0.35 + Math.random() * 0.5;
+        samples[i] = last * 0.3 + white * crackle;
+        crackle *= 0.995;
+      } else samples[i] = last * 0.8;
     }
     const source = ctx.createBufferSource();
     source.buffer = buffer;
@@ -201,22 +225,22 @@ export class WebAudioEngine {
     return voice;
   }
 
-  private rain(enabled: boolean, library: Library) {
-    const layer = library.ambient.find((item) => item.id === "rain");
+  private setAmbient(id: AmbientId | null, library: Library) {
+    const layer = library.ambient.find((item) => item.id === id);
     const track = layer?.tracks[0];
-    const key = enabled ? (track?.url ?? "noise") : undefined;
+    const key = id ? (track?.url ?? id) : undefined;
     if (key === this.ambientKey) return;
     this.retire(this.ambient, 0.35);
     this.ambientKey = key;
     this.ambient = undefined;
-    if (!enabled) return;
+    if (!id) return;
     const fallback = () => {
       if (this.ambient !== voice) return;
       voice.stop();
-      this.ambient = this.noise();
+      this.ambient = this.noise(id);
       ramp(this.ambient.gain.gain, layer?.gain ?? 0.2, this.ctx!.currentTime, 0.25);
     };
-    const voice = track ? this.file(track, this.master!, true, () => {}, fallback) : this.noise();
+    const voice = track ? this.file(track, this.master!, true, () => {}, fallback) : this.noise(id);
     this.ambient = voice;
     ramp(voice.gain.gain, layer?.gain ?? 0.2, this.ctx!.currentTime, 0.35);
   }
@@ -231,7 +255,7 @@ export class WebAudioEngine {
     const duck = state.gaze_active ? 0.2 : 1;
     if (this.duck !== duck) {
       this.duck = duck;
-      ramp(this.music!.gain, this.audition ? 0.12 : duck, now, 0.25);
+      this.mixMusic();
     }
     if (state.playing && profile) this.deck(profile, state.current_track, 1.5);
     else if (this.active) {
@@ -239,7 +263,131 @@ export class WebAudioEngine {
       this.retire(this.active.voice);
       this.active = undefined;
     }
-    this.rain(state.rain_enabled && !state.oled_state.privacy_lock, library);
+    const muted = state.oled_state.privacy_lock || state.current_profile === "SILENCE";
+    this.setAmbient(muted ? null : state.ambient_layer ?? (state.rain_enabled ? "rain" : null), library);
+    this.monitorConversation(state.study_quiet_ducking && state.playing && !muted);
+  }
+
+  private mixMusic() {
+    if (!this.ctx || !this.music) return;
+    const gain = Math.min(this.duck, this.audition ? 0.12 : 1, this.feedbackSounding || this.conversation ? 0.2 : 1);
+    ramp(this.music.gain, gain, this.ctx.currentTime, 0.2);
+  }
+
+  private monitorConversation(enabled: boolean) {
+    if (enabled === !!this.quietMonitor) return;
+    this.quietMonitor?.abort();
+    this.quietMonitor = undefined;
+    this.conversation = false;
+    this.mixMusic();
+    if (!enabled) return;
+    const monitor = new AbortController();
+    this.quietMonitor = monitor;
+    const listen = async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
+      const stop = () => stream.getTracks().forEach((track) => track.stop());
+      if (monitor.signal.aborted) return stop();
+      const input = this.ctx!.createMediaStreamSource(stream);
+      const meter = this.ctx!.createAnalyser();
+      meter.fftSize = 512;
+      input.connect(meter);
+      const samples = new Float32Array(meter.fftSize);
+      let holdUntil = 0;
+      const timer = window.setInterval(() => {
+        meter.getFloatTimeDomainData(samples);
+        const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+        const now = performance.now();
+        if (rms > 0.045) holdUntil = now + 550;
+        if (this.conversation !== (now < holdUntil)) {
+          this.conversation = now < holdUntil;
+          this.mixMusic();
+        }
+      }, 100);
+      monitor.signal.addEventListener("abort", () => {
+        clearInterval(timer);
+        input.disconnect();
+        meter.disconnect();
+        stop();
+      }, { once: true });
+    };
+    void listen().catch(() => {
+      if (!monitor.signal.aborted) this.onNotice("交谈闪避需要麦克风权限");
+    });
+  }
+
+  private chime(kind: Chime): AudioBuffer {
+    const ctx = this.ctx!;
+    const notes = kind === "focus_done" ? [523.25, 587.33, 659.25, 783.99, 880]
+      : kind === "confirm" ? [523.25, 659.25] : [310, 245];
+    const step = kind === "focus_done" ? 0.18 : 0.1;
+    const tail = kind === "reject" ? 0.16 : kind === "confirm" ? 0.34 : 0.8;
+    const buffer = ctx.createBuffer(1, Math.ceil(((notes.length - 1) * step + tail) * ctx.sampleRate), ctx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    notes.forEach((frequency, index) => {
+      const offset = Math.round(index * step * ctx.sampleRate);
+      for (let i = 0; i < tail * ctx.sampleRate && offset + i < samples.length; i++) {
+        const t = i / ctx.sampleRate;
+        const phase = 2 * Math.PI * frequency * t;
+        const env = Math.min(1, t / 0.008) * Math.exp(-6 * t / tail);
+        samples[offset + i] += 0.23 * env * (Math.sin(phase) + 0.18 * Math.sin(2.01 * phase));
+      }
+    });
+    return buffer;
+  }
+
+  private async speech(url: string, signal: AbortSignal) {
+    const request = new AbortController();
+    const abort = () => request.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const timeout = window.setTimeout(abort, 5000);
+    try {
+      const response = await fetch(url, { signal: request.signal });
+      if (!response.ok || response.status === 204) return null;
+      return await this.ctx!.decodeAudioData(await response.arrayBuffer());
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  private async feedbackAudio(cmd: AudioCommand) {
+    this.feedback?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.feedback = controller;
+    this.feedbackSounding = false;
+    this.mixMusic();
+    const play = (buffer: AudioBuffer) => new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      this.feedbackSounding = true;
+      this.mixMusic();
+      const source = this.ctx!.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.master!);
+      const stop = () => source.stop();
+      signal.addEventListener("abort", stop, { once: true });
+      source.onended = () => {
+        signal.removeEventListener("abort", stop);
+        source.disconnect();
+        resolve();
+      };
+      source.start();
+    });
+    const kind = cmd.chime ?? "confirm";
+    try {
+      const speech = cmd.tts_url && kind !== "reject" ? this.speech(cmd.tts_url, signal) : null;
+      if (kind === "focus_done") await play(this.chime(kind));
+      const clip = await speech;
+      if (!signal.aborted && (clip || kind !== "focus_done")) await play(clip ?? this.chime(kind));
+    } finally {
+      if (this.feedback === controller) {
+        this.feedback = undefined;
+        this.feedbackSounding = false;
+        this.mixMusic();
+      }
+    }
   }
 
   command(cmd: AudioCommand, library: Library) {
@@ -248,20 +396,9 @@ export class WebAudioEngine {
       const profile = library.profiles.find((p) => p.id === cmd.profile);
       if (profile) this.deck(profile, cmd.track, cmd.duration_s, true);
     } else if (cmd.command === "PLAY_TTS_OR_CHIME") {
-      const ctx = this.ctx!,
-        osc = ctx.createOscillator(),
-        gain = ctx.createGain();
-      osc.frequency.setValueAtTime(523.25, ctx.currentTime);
-      osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.18);
-      gain.gain.setValueAtTime(0.18, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
-      osc.connect(gain).connect(this.master!);
-      osc.onended = () => {
-        osc.disconnect();
-        gain.disconnect();
-      };
-      osc.start();
-      osc.stop(ctx.currentTime + 0.6);
+      void this.feedbackAudio(cmd);
+    } else if (cmd.command === "SET_DUCKING" && cmd.gain != null) {
+      ramp(this.music!.gain, Math.min(cmd.gain, this.feedbackSounding ? 0.2 : 1), this.ctx!.currentTime, cmd.duration_s);
     }
     // Pause, resume, ducking, ambient and queue are reconciled by the accompanying snapshot.
   }
@@ -269,7 +406,7 @@ export class WebAudioEngine {
   preview(profile: Profile, done: () => void) {
     this.stopPreview();
     this.audition = this.synth(profile, this.master!);
-    ramp(this.music!.gain, 0.12, this.ctx!.currentTime, 0.12);
+    this.mixMusic();
     ramp(this.audition.gain.gain, 1, this.ctx!.currentTime, 0.08);
     this.auditionTimeout = window.setTimeout(() => {
       this.stopPreview();
@@ -282,7 +419,7 @@ export class WebAudioEngine {
     if (!this.audition) return;
     this.retire(this.audition);
     this.audition = undefined;
-    ramp(this.music!.gain, this.duck, this.ctx!.currentTime, 0.15);
+    this.mixMusic();
   }
 
   spectrum(): Spectrum {
@@ -308,6 +445,8 @@ export class WebAudioEngine {
 
   dispose() {
     clearTimeout(this.auditionTimeout);
+    this.feedback?.abort();
+    this.quietMonitor?.abort();
     this.active?.voice.stop();
     this.ambient?.stop();
     this.audition?.stop();

@@ -30,6 +30,8 @@ class TransitionMode(StrEnum):
 ProfileId = Literal["piano_calm", "epic_battle", "lofi_beats", "acoustic_jazz",
                     "gem_pop_rock", "gem_acoustic", "upbeat_pop"]
 SoundTarget = ProfileId | Literal["SILENCE"]
+AmbientId = Literal["rain", "campfire"]
+Chime = Literal["confirm", "focus_done", "reject"]
 OledCue = Literal["IDLE_BREATH", "WAKE_GAZE", "THINKING", "TUNE_HAPPY", "AMBIENT_RAIN",
                   "SYNAPSE_WINK", "SHUSH_LOCK", "FOCUS_TIMER", "BOUNDARY_CONFUSED"]
 Mood = Literal["DEFAULT", "HAPPY", "TIRED", "CURIOUS", "FROZEN"]
@@ -107,6 +109,14 @@ class Track(Contract):
     url: str
 
 
+class PlaybackRecord(Contract):
+    timestamp: str
+    activity: Activity
+    light_level: LightLevel
+    profile: SoundTarget
+    track: Track | None
+
+
 class SynthPreset(Contract):
     waveform: Literal["sine", "triangle", "square", "sawtooth"]
     root_hz: float = Field(gt=0)
@@ -126,7 +136,7 @@ class AudioProfile(Contract):
 
 
 class AmbientLayer(Contract):
-    id: Literal["rain", "campfire"]
+    id: AmbientId
     name: str
     filename: str
     gain: Fraction
@@ -160,6 +170,9 @@ class SystemStateSnapshot(MemoryState):
     next_track: Track | None = None
     playing: bool = False
     rain_enabled: bool = False
+    ambient_layer: AmbientId | None = None
+    playback_history: list[PlaybackRecord] = Field(default_factory=list)
+    cloud_asr_available: bool = False
     focus_remaining_s: int | None = None
     oled_state: OledStatePayload
 
@@ -197,6 +210,10 @@ class AudioCommandPayload(Contract):
     track: Track | None = None
     gain: Fraction | None = None
     enabled: bool | None = None
+    ambient_layer: AmbientId | None = None
+    tts_url: str | None = None
+    tts_text: str | None = Field(default=None, max_length=15)
+    chime: Chime | None = None
     duration_s: float = Field(default=1.5, ge=0)
 
 

@@ -2,8 +2,10 @@ import asyncio
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import httpx
+from fastapi import FastAPI, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
@@ -14,6 +16,7 @@ from .core.state_machine import StateMachine
 from .hardware.serial_bridge import SerialBridge
 from .library_scanner import LibraryScanner
 from .memory.hippocampus import Hippocampus
+from .voice.asr_tts import transcribe
 
 WS_DISCONNECT_ERRORS = (WebSocketDisconnect, RuntimeError, asyncio.CancelledError)
 
@@ -45,7 +48,8 @@ class Hub:
 
 
 def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "audio_library",
-               memory_path: Path = DATA_DIR / "hippocampus.json", hardware: bool = True) -> FastAPI:
+               memory_path: Path = DATA_DIR / "hippocampus.json", hardware: bool = True,
+               http_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or Settings.load()
 
     @asynccontextmanager
@@ -53,7 +57,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         hub = Hub()
         library = LibraryScanner(library_dir)
         memory = Hippocampus(DATA_DIR / "innate_priors.json", memory_path, settings.DEFAULT_TRANSITION_MODE)
-        machine = StateMachine(settings, library, memory, hub.broadcast)
+        machine = StateMachine(settings, library, memory, hub.broadcast, http_transport)
         bridge = SerialBridge(settings.ESP32_SERIAL_PORT, settings.ESP32_BAUDRATE)
         app.state.machine, app.state.hub = machine, hub
         machine.log("FAST_BRAIN", "状态总线就绪 · 等待 ESP32 心跳")
@@ -65,7 +69,15 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
                 await asyncio.sleep(0.12)
                 machine.tick()
 
-        tasks = [asyncio.create_task(clock())]
+        # A slow cloud reply must not queue up sensor or track events on the same socket.
+        app.state.utterances = asyncio.Queue()
+
+        async def slow_brain():
+            while True:
+                message = await app.state.utterances.get()
+                await machine.handle(message)
+
+        tasks = [asyncio.create_task(clock()), asyncio.create_task(slow_brain())]
         if hardware:
             tasks.append(asyncio.create_task(bridge.run(
                 machine.on_serial, machine.disconnected, lambda: (machine.oled_revision, machine.state.oled_state))))
@@ -75,6 +87,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await machine.voice.close()
 
     app = FastAPI(title="SynapBox", version="0.1.0", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -89,6 +102,25 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
     async def state():
         return app.state.machine.state
 
+    @app.post("/api/voice/transcribe")
+    async def voice_input(file: UploadFile):
+        machine = app.state.machine
+        if not machine.router.remote_enabled:
+            return {"status": "browser_fallback", "reason": "no_api_key", "text": "", "route": None}
+        try:
+            text = await transcribe(settings, file, http_transport)
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError):
+            machine.log("SLOW_BRAIN", "语音转写暂不可用 · 切换浏览器识别或文本输入")
+            return {"status": "browser_fallback", "reason": "asr_unavailable", "text": "", "route": None}
+        return {"status": "ok", "text": text, "route": await machine.utterance(text)}
+
+    @app.get("/api/voice/tts")
+    async def voice_output(text: Annotated[str, Query(min_length=1, max_length=15, pattern=r"\S")]):
+        audio = await app.state.machine.voice.synthesize(text.strip())
+        if not audio:
+            return Response(status_code=204, headers={"X-Audio-Fallback": "chime", "Cache-Control": "no-store"})
+        return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"})
+
     @app.get("/api/library", response_model=s.AudioLibrary)
     async def library():
         return app.state.machine.library.library
@@ -100,7 +132,9 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         machine.state.library_revision += 1
         if not machine.state.playing:
             profile = machine.state.current_profile
-            machine.state.current_track = machine.library.next_track(profile)
+            working = machine.state.working_memory
+            _, match = machine.library.match_track(working.override_track if working.active else None, profile)
+            machine.state.current_track = match or machine.library.next_track(profile)
             machine.state.oled_state.title = machine.library.title(profile, machine.state.current_track)
         count = sum(len(p.tracks) for p in library.profiles) + len(library.ambient_tracks)
         machine.log("FAST_BRAIN", f"曲库已刷新 · {count} 个本地音频文件")
@@ -133,7 +167,10 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
                     error = exc.errors(include_input=False, include_url=False)[0]
                     machine.log("FAST_BRAIN", f"消息校验失败 · {error['loc']} {error['type']}")
                     continue
-                machine.handle(message)
+                if isinstance(message, s.UserUtterance) and machine.router.remote_enabled:
+                    app.state.utterances.put_nowait(message)
+                else:
+                    await machine.handle(message)
 
         tasks = [asyncio.create_task(hub.send(ws, queue)), asyncio.create_task(receive())]
         # The ASGI transport can cancel the endpoint during either wait or cleanup.

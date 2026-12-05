@@ -1,8 +1,21 @@
 """Atomic single-process memory store. Factory data is always read-only."""
+from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Literal
 
-from ..schemas import Activity, LightLevel, MemoryState, SoundTarget, TransitionMode
+from ..schemas import (Activity, LightLevel, MemoryState, SoundTarget, SynapseEdge,
+                       TransitionMode, WorkingMemoryState)
+
+LightScope = LightLevel | Literal["ANY"]
+
+
+def _weight(value: float) -> float:
+    return min(0.98, max(0.05, round(value, 2)))
+
+
+def _timestamp() -> str:
+    return datetime.now().astimezone().isoformat(timespec="microseconds")
 
 
 class Hippocampus:
@@ -37,6 +50,61 @@ class Hippocampus:
         self.save(fresh)
         return fresh
 
+    def preferred_edge(self, activity: Activity, light: LightLevel) -> SynapseEdge | None:
+        edges = (e for e in self.state.synapses if e.from_activity == activity and e.light in (light, "ANY"))
+        return max(edges, key=lambda e: (e.light == light, e.weight), default=None)
+
     def target(self, activity: Activity, light: LightLevel) -> SoundTarget:
-        edges = [e for e in self.state.synapses if e.from_activity == activity and e.light in (light, "ANY")]
-        return max(edges, key=lambda e: (e.weight, e.light == light)).to if edges else "SILENCE"
+        temporary = self.state.working_memory
+        if temporary.active and temporary.override_profile:
+            return temporary.override_profile
+        edge = self.preferred_edge(activity, light)
+        return edge.to if edge else "SILENCE"
+
+    def override(self, activity: Activity, light: LightScope, target: SoundTarget, *, clear_working: bool):
+        state = self.state.model_copy(deep=True)
+        stamp = _timestamp()
+        scoped = [e for e in state.synapses if e.from_activity == activity and e.light == light]
+        competitor = max((e for e in scoped if e.to != target), key=lambda e: e.weight, default=None)
+        if competitor:
+            competitor.weight, competitor.updated_at = _weight(competitor.weight * 0.35), stamp
+        edge = next((e for e in scoped if e.to == target), None)
+        if edge:
+            edge.weight, edge.origin, edge.updated_at = _weight(edge.weight + 0.45), "explicit_override", stamp
+        else:
+            state.synapses.append(SynapseEdge(**{"from": activity}, light=light, to=target,
+                                  weight=0.88, origin="explicit_override", updated_at=stamp))
+        if light != LightLevel.DARK:
+            dark = next((e for e in state.synapses if e.from_activity == activity
+                         and e.light == LightLevel.DARK and e.to == "gem_acoustic"), None)
+            if target == "gem_pop_rock":
+                if dark is None:
+                    state.synapses.append(SynapseEdge(**{"from": activity}, light=LightLevel.DARK,
+                                          to="gem_acoustic", weight=0.82, origin="light_modulated", updated_at=stamp))
+                elif dark.origin != "explicit_override":
+                    dark.weight, dark.origin, dark.updated_at = 0.82, "light_modulated", stamp
+            elif dark and dark.origin == "light_modulated":
+                state.synapses.remove(dark)
+        if clear_working:
+            state.working_memory = WorkingMemoryState()
+        self.save(state)
+
+    def set_working(self, working: WorkingMemoryState) -> None:
+        self.save(self.state.model_copy(update={"working_memory": working}))
+
+    def reinforce(self, key: tuple[Activity, LightScope, SoundTarget], delta: float) -> SynapseEdge | None:
+        state = self.state.model_copy(deep=True)
+        for edge in state.synapses:
+            if (edge.from_activity, edge.light, edge.to) == key:
+                weight = _weight(edge.weight + delta)
+                if edge.weight != weight:
+                    edge.weight, edge.updated_at = weight, _timestamp()
+                    self.save(state)
+                    return edge
+        return None
+
+    def prefs_summary(self, volume: int) -> dict:
+        def profiles(light: LightLevel) -> dict:
+            return {a.value: edge.to for a in Activity if (edge := self.preferred_edge(a, light))}
+
+        return {"vol": volume, "profiles": profiles(LightLevel.BRIGHT), "dark_profiles": profiles(LightLevel.DARK)}

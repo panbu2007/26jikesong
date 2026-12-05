@@ -18,6 +18,8 @@ export const profileIds = [
 ] as const;
 export type ProfileId = (typeof profileIds)[number];
 export type Target = ProfileId | "SILENCE";
+export type AmbientId = "rain" | "campfire";
+export type Chime = "confirm" | "focus_done" | "reject";
 export type Mode = "DEMO_MODE" | "PROD_MODE";
 export type Light = "BRIGHT" | "DARK";
 export const cues = {
@@ -102,7 +104,7 @@ export interface Profile {
   tracks: Track[];
 }
 export interface Ambient {
-  id: "rain" | "campfire";
+  id: AmbientId;
   name: string;
   filename: string;
   gain: number;
@@ -137,6 +139,9 @@ export interface Snapshot {
   next_track: Track | null;
   playing: boolean;
   rain_enabled: boolean;
+  ambient_layer?: AmbientId | null;
+  cloud_asr_available?: boolean;
+  playback_history?: { timestamp: string; activity: Activity; light_level: Light; profile: Target; track: Track | null }[];
   focus_remaining_s: number | null;
   oled_state: Oled;
   oled_revision: number;
@@ -174,6 +179,10 @@ export interface AudioCommand {
   gain: number | null;
   enabled: boolean | null;
   duration_s: number;
+  ambient_layer?: AmbientId | null;
+  tts_url?: string | null;
+  tts_text?: string | null;
+  chime?: Chime | null;
 }
 export type ServerMessage =
   | { type: "STATE_SNAPSHOT"; payload: Snapshot }

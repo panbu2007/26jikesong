@@ -16,5 +16,8 @@ class FocusTimer:
     def remaining(self) -> int | None:
         return None if self.deadline is None else max(0, ceil(self.deadline - monotonic()))
 
+    def progress(self, remaining: int | None) -> float | None:
+        return None if remaining is None else 1 - remaining / self.duration
+
     def stop(self) -> None:
         self.deadline = None
