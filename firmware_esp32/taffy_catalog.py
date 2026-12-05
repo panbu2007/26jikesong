@@ -11,16 +11,16 @@ FRAME_BYTES = WIDTH * HEIGHT // 8
 
 # name, label, frame_count, milliseconds_per_frame, loop
 EXPRESSIONS = (
-    ("idle", "平静", 12, 120, True),
-    ("smile", "笑", 8, 100, True),
-    ("angry", "生气", 8, 80, True),
-    ("cry", "哭", 10, 100, True),
-    ("pout", "委屈", 8, 130, True),
-    ("surprise", "惊讶", 8, 90, True),
-    ("love", "喜欢", 8, 110, True),
-    ("dizzy", "晕", 8, 90, True),
-    ("wink", "眨眼", 10, 90, True),
-    ("shy", "害羞", 8, 120, True),
+    ("idle", "平静", 4, 160, True),
+    ("smile", "笑", 4, 140, True),
+    ("angry", "生气", 4, 110, True),
+    ("cry", "哭", 4, 150, True),
+    ("pout", "委屈", 4, 160, True),
+    ("surprise", "惊讶", 4, 130, True),
+    ("love", "喜欢", 4, 150, True),
+    ("dizzy", "晕", 4, 120, True),
+    ("wink", "眨眼", 4, 150, True),
+    ("shy", "害羞", 4, 160, True),
 )
 
 
