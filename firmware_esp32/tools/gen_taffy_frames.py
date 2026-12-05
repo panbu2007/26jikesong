@@ -247,8 +247,8 @@ EMOJI_URL = {
     "ok": "https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji@15.0.0/color/618x618/1F44C.png",
     "salute": "https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji@15.0.0/color/618x618/1FAE1.png",
 }
-# Donk's shut-up still. The yellow caption sits under the player and is cropped off.
-DONK_URL = "https://gengtu.net/i/memes/a1/c0/fc/f7/a1c0fcf7b2ea46f07c5508fdf65a4ed9.jpg"
+# Clear still of the Donk shut-up pose (bob, finger on the lips, white jersey).
+DONK_URL = "https://gengtu.net/i/memes/54/f1/5a/de/54f15ade12c17a69cb4f4f289e062d7f.jpeg"
 REF = Path("/tmp/taffy_refemoji")
 _GESTURE_BASE = {}
 
@@ -375,66 +375,147 @@ def _drop_specks(image, min_white, min_black):
     return image
 
 
+def _components(image, want):
+    width, height = image.size
+    pix = image.load()
+    seen = bytearray(width * height)
+    groups = []
+    for y in range(height):
+        for x in range(width):
+            start = y * width + x
+            if seen[start] or pix[x, y] != want:
+                continue
+            stack = [(x, y)]
+            seen[start] = 1
+            group = []
+            while stack:
+                cx, cy = stack.pop()
+                group.append((cx, cy))
+                for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                    if nx < 0 or ny < 0 or nx >= width or ny >= height:
+                        continue
+                    j = ny * width + nx
+                    if seen[j] or pix[nx, ny] != want:
+                        continue
+                    seen[j] = 1
+                    stack.append((nx, ny))
+            groups.append(group)
+    return groups
+
+
+def _paste_oled(white, lines, line_frac, fill_frac):
+    width, height = white.size
+    wp, lp = white.load(), lines.load()
+    xs = []
+    ys = []
+    for y in range(height):
+        for x in range(width):
+            if wp[x, y] or lp[x, y]:
+                xs.append(x)
+                ys.append(y)
+    if not xs:
+        raise RuntimeError("empty face")
+    x0, x1 = min(xs), max(xs) + 1
+    y0, y1 = min(ys), max(ys) + 1
+    cw, ch = x1 - x0, y1 - y0
+    scale = min(122 / cw, 60 / ch)
+    nw = max(1, int(cw * scale))
+    nh = max(1, int(ch * scale))
+    canvas = Image.new("L", (W, H), 0)
+    out = canvas.load()
+    ox = (W - nw) // 2
+    oy = (H - nh) // 2
+    for y in range(nh):
+        sy0 = y0 + int(y / scale)
+        sy1 = max(sy0 + 1, min(y1, y0 + int((y + 1) / scale)))
+        for x in range(nw):
+            sx0 = x0 + int(x / scale)
+            sx1 = max(sx0 + 1, min(x1, x0 + int((x + 1) / scale)))
+            area = ink = fill = 0
+            for yy in range(sy0, sy1):
+                for xx in range(sx0, sx1):
+                    area += 1
+                    if lp[xx, yy]:
+                        ink += 1
+                    elif wp[xx, yy]:
+                        fill += 1
+            if area and ink * 100 >= area * line_frac:
+                continue
+            if area and fill * 100 >= area * fill_frac:
+                out[ox + x, oy + y] = 255
+    return canvas
+
+
 def donk_oled(path):
-    """Head crop of the Donk shut-up still. Dark features are thickened before the shrink."""
+    """Face of the large Donk shut-up still. Eyes and the finger stay as dark blocks."""
     src = Image.open(path).convert("RGB")
-    w, h = src.size
-    px = src.load()
-    cap = h
-    for y in range(h - 1, int(h * 0.4), -1):
-        yellow = 0
-        for x in range(0, w, 2):
-            r, g, b = px[x, y]
-            if r > 200 and g > 160 and b < 80:
-                yellow += 1
-        if yellow > (w / 2) * 0.12:
-            cap = y
-    body = src.crop((270, 0, 590, min(cap, 230)))
-    # The head sits in the left-center of that window.
-    im = body.crop((50, 0, 220, 200))
+    sw, sh = src.size
+    # Box measured on the 1206x986 still: brow through the hand, bob included.
+    im = src.crop((
+        int(470 * sw / 1206),
+        int(180 * sh / 986),
+        int(820 * sw / 1206),
+        int(650 * sh / 986),
+    ))
     w, h = im.size
     px = im.load()
+    levels = Image.new("L", (w, h))
+    lv = levels.load()
+    for y in range(h):
+        for x in range(w):
+            lv[x, y] = int(_lum(*px[x, y]))
+    blur = levels.filter(ImageFilter.GaussianBlur(5)).load()
+    bg = bytearray(w * h)
+    stack = []
+    for x in range(w):
+        stack.append((x, 0))
+        stack.append((x, h - 1))
+    for y in range(h):
+        stack.append((0, y))
+        stack.append((w - 1, y))
+    while stack:
+        x, y = stack.pop()
+        if x < 0 or y < 0 or x >= w or y >= h:
+            continue
+        i = y * w + x
+        if bg[i]:
+            continue
+        r, g, b = px[x, y]
+        if not (lv[x, y] > 200 and abs(r - g) < 24 and abs(g - b) < 24):
+            continue
+        bg[i] = 1
+        stack.extend(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
     white = Image.new("L", (w, h), 0)
-    holes = Image.new("L", (w, h), 0)
-    wp, hp = white.load(), holes.load()
-
-    def cool_bg(r, g, b):
-        level = _lum(r, g, b)
-        if b > r + 10 and b > g and level < 160:
-            return True
-        return max(r, g, b) < 35
-
-    for y in range(h):
-        for x in range(w):
-            r, g, b = px[x, y]
-            if cool_bg(r, g, b):
-                continue
-            if _lum(r, g, b) >= 55:
-                wp[x, y] = 255
-            else:
-                hp[x, y] = 255
-    near = white.filter(ImageFilter.MaxFilter(9))
-    np = near.load()
-    for y in range(h):
-        for x in range(w):
-            if hp[x, y] and not np[x, y]:
-                hp[x, y] = 0
-    thick = holes.filter(ImageFilter.MaxFilter(7))
-    tp = thick.load()
     lines = Image.new("L", (w, h), 0)
+    wp, ln = white.load(), lines.load()
+    for y in range(h):
+        for x in range(w):
+            if bg[y * w + x]:
+                continue
+            wp[x, y] = 255
+            if lv[x, y] + 12 < blur[x, y]:
+                ln[x, y] = 255
+    lines = lines.filter(ImageFilter.MaxFilter(3))
+    inner = white.filter(ImageFilter.MinFilter(7)).load()
     lp = lines.load()
     for y in range(h):
         for x in range(w):
-            if tp[x, y] and np[x, y]:
+            if lp[x, y] and not inner[x, y]:
+                lp[x, y] = 0
+            elif lp[x, y]:
                 wp[x, y] = 0
-                lp[x, y] = 255
-    return _drop_specks(_down_masks(white, lines, 6), 30, 6)
+    for group in _components(lines, 255):
+        if len(group) < 20:
+            for x, y in group:
+                lp[x, y] = 0
+                wp[x, y] = 255
+    return _paste_oled(white, lines, 8, 38)
 
 
 def gesture_base(name):
     if name not in _GESTURE_BASE:
         if name == "shush":
-            _GESTURE_BASE[name] = donk_oled(fetch_ref(DONK_URL, "donk.jpg"))
+            _GESTURE_BASE[name] = donk_oled(fetch_ref(DONK_URL, "donk_clear.jpeg"))
         else:
             _GESTURE_BASE[name] = emoji_oled(fetch_ref(EMOJI_URL[name], name + ".png"))
     return _GESTURE_BASE[name]
@@ -505,172 +586,93 @@ def _sample(paths, count):
     return picked
 
 
-def _figure(path, kind):
+def _clip_face(path, kind):
+    """Keep the recording's dark lines. Eyes and the mouth are thickened on their own."""
     im = Image.open(path).convert("RGB")
     w, h = im.size
     px = im.load()
+    levels = Image.new("L", (w, h))
+    lv = levels.load()
+    for y in range(h):
+        for x in range(w):
+            lv[x, y] = int(_lum(*px[x, y]))
+    blur = levels.filter(ImageFilter.GaussianBlur(3)).load()
     white = Image.new("L", (w, h), 0)
     lines = Image.new("L", (w, h), 0)
-    wp, lp = white.load(), lines.load()
+    wp, ln = white.load(), lines.load()
+    delta = 16 if kind == "smile" else 14
     for y in range(h):
         for x in range(w):
             r, g, b = px[x, y]
-            level = _lum(r, g, b)
-            chrome = abs(r - g) < 14 and abs(g - b) < 14 and max(r, g, b) < 55
-            blue = b > 80 and b > r + 22 and b > g + 8
-            if chrome or blue:
+            level = lv[x, y]
+            if kind == "smile":
+                if (b > 80 and b > r + 18) or max(r, g, b) < 40:
+                    continue
+            elif max(r, g, b) < 40 or (y > 130 and level < 115):
                 continue
-            if kind == "cry" and y > 128 and level < 90:
-                continue
-            tear = kind == "cry" and b > r + 5 and g > r and 110 < level < 190 and y < 120
-            mouth = r > 150 and g < 115 and r > g + 35 and level < 150
-            dark = level < (72 if kind == "cry" else 96)
-            if tear or mouth or dark:
-                lp[x, y] = 255
-            elif level > (125 if kind == "cry" else 118) or r > g + (15 if kind == "cry" else 18):
+            if level > 105 or r > g + 12:
                 wp[x, y] = 255
-    near = white.filter(ImageFilter.MaxFilter(3 if kind == "cry" else 5))
-    np = near.load()
-    for y in range(h):
-        for x in range(w):
-            if lp[x, y] and not np[x, y]:
-                lp[x, y] = 0
-            elif lp[x, y]:
-                wp[x, y] = 0
-    bbox = white.getbbox()
-    if not bbox:
+            if level + delta < blur[x, y] and max(r, g, b) > 28:
+                ln[x, y] = 255
+    groups = _components(white, 255)
+    if not groups:
         raise RuntimeError("empty %s" % path)
-    x0, y0, x1, y1 = bbox
-    if kind == "cry":
-        # Thicken the eyes, tears and mouth, then keep those strokes when shrinking.
-        y_cut = y0 + int((y1 - y0) * 0.82)
-        for y in range(h):
-            for x in range(w):
-                if x < x0 or x > x1 or y < y0 or y > y_cut:
-                    wp[x, y] = 0
-                    lp[x, y] = 0
-        lines = lines.filter(ImageFilter.MaxFilter(3))
-        lp = lines.load()
-        near = white.filter(ImageFilter.MaxFilter(3))
-        np = near.load()
-        for y in range(h):
-            for x in range(w):
-                if lp[x, y] and not np[x, y]:
-                    lp[x, y] = 0
-        return _down_masks(white, lines, 8)
-    crop = white.crop((x0, y0, x1 + 1, y1 + 1))
-    cw, ch = crop.size
-    scale = min(122 / cw, 60 / ch)
-    nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
-    if kind == "smile":
-        src = crop.load()
-        bw = Image.new("L", (nw, nh), 0)
-        bp = bw.load()
-        for oy in range(nh):
-            sy0 = int(oy / scale)
-            sy1 = min(ch, max(sy0 + 1, int((oy + 1) / scale)))
-            for ox in range(nw):
-                sx0 = int(ox / scale)
-                sx1 = min(cw, max(sx0 + 1, int((ox + 1) / scale)))
-                area = wn = ln = 0
-                for yy in range(sy0, sy1):
-                    for xx in range(sx0, sx1):
-                        area += 1
-                        if src[xx, yy]:
-                            wn += 1
-                        else:
-                            # punched lines are 0 inside the crop; count dark cells
-                            # that sit inside the original line mask via the inverse:
-                            # a 0 pixel inside the bbox is a line if any neighbor was white
-                            pass
-                # re-read lines from the punched white image: 0 can be bg or line.
-                # Smile uses the pre-punch masks instead. Fall through below.
-                if area and (area - wn) * 100 >= area * 18 and wn * 100 < area * 92:
-                    bp[ox, oy] = 0
-                elif area and wn * 100 >= area * 42:
-                    bp[ox, oy] = 255
-        # The block above treats every black pixel as a line, including background.
-        # Rebuild smile from the unpunched masks so the blue margin stays off.
-        return _smile_scaled(path)
-    small = crop.resize((nw, nh), Image.Resampling.BOX)
-    bw = small.point(lambda v: 255 if v >= 160 else 0)
-    canvas = Image.new("L", (W, H), 0)
-    canvas.paste(bw, ((W - nw) // 2, (H - nh) // 2))
-    return canvas
-
-
-def _smile_scaled(path):
-    im = Image.open(path).convert("RGB")
-    w, h = im.size
-    px = im.load()
-    white = Image.new("L", (w, h), 0)
-    lines = Image.new("L", (w, h), 0)
-    wp, lp = white.load(), lines.load()
+    main = max(groups, key=len)
+    keep = set(main)
+    for y in range(h):
+        for x in range(w):
+            if wp[x, y] and (x, y) not in keep:
+                wp[x, y] = 0
+                ln[x, y] = 0
+    near = white.filter(ImageFilter.MaxFilter(5)).load()
+    for y in range(h):
+        for x in range(w):
+            if ln[x, y] and not near[x, y]:
+                ln[x, y] = 0
+    my0 = min(y for _, y in main)
+    my1 = max(y for _, y in main)
+    span = max(1, my1 - my0)
+    hair = Image.new("L", (w, h), 0)
+    eyes = Image.new("L", (w, h), 0)
+    mouth = Image.new("L", (w, h), 0)
+    hp, ep, mp = hair.load(), eyes.load(), mouth.load()
+    for y in range(h):
+        rel = (y - my0) / span
+        for x in range(w):
+            if not ln[x, y]:
+                continue
+            if kind == "smile":
+                band = hp if rel < 0.55 else ep if rel < 0.72 else mp
+            else:
+                band = hp if rel < 0.48 else ep if rel < 0.70 else mp if rel < 0.86 else None
+            if band is not None:
+                band[x, y] = 255
+    hair = hair.filter(ImageFilter.MaxFilter(3))
+    eyes = eyes.filter(ImageFilter.MaxFilter(7 if kind == "smile" else 5))
+    mouth = mouth.filter(ImageFilter.MaxFilter(3 if kind == "smile" else 5))
+    thick = Image.new("L", (w, h), 0)
+    tp = thick.load()
+    hp, ep, mp = hair.load(), eyes.load(), mouth.load()
     for y in range(h):
         for x in range(w):
             r, g, b = px[x, y]
-            level = _lum(r, g, b)
-            chrome = abs(r - g) < 14 and abs(g - b) < 14 and max(r, g, b) < 55
-            blue = b > 80 and b > r + 22 and b > g + 8
-            if chrome or blue:
-                continue
-            if level < 100 or (r > 150 and g < 120 and r > g + 30):
-                lp[x, y] = 255
-            elif level >= 130:
+            tooth = kind == "smile" and mp[x, y] and _lum(r, g, b) > 168 and r > 160 and g > 140
+            if hp[x, y] or ep[x, y] or (mp[x, y] and not tooth):
+                tp[x, y] = 255
+                wp[x, y] = 0
+            elif tooth:
                 wp[x, y] = 255
-    near = white.filter(ImageFilter.MaxFilter(3))
-    np = near.load()
-    xs, ys = [], []
-    for y in range(h):
-        for x in range(w):
-            if lp[x, y] and not np[x, y]:
-                lp[x, y] = 0
-    # One extra pixel of ink. Thin eyes and teeth were disappearing at 64 px.
-    lines = lines.filter(ImageFilter.MaxFilter(3))
-    lp = lines.load()
-    xs, ys = [], []
-    for y in range(h):
-        for x in range(w):
-            if lp[x, y] and not np[x, y]:
-                lp[x, y] = 0
-            if wp[x, y] or lp[x, y]:
-                xs.append(x)
-                ys.append(y)
-    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-    cw, ch = x1 - x0 + 1, y1 - y0 + 1
-    scale = min(122 / cw, 60 / ch)
-    nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
-    bw = Image.new("L", (nw, nh), 0)
-    bp = bw.load()
-    for oy in range(nh):
-        sy0 = y0 + int(oy / scale)
-        sy1 = min(y1 + 1, y0 + max(1, int((oy + 1) / scale)))
-        for ox in range(nw):
-            sx0 = x0 + int(ox / scale)
-            sx1 = min(x1 + 1, x0 + max(1, int((ox + 1) / scale)))
-            area = wn = ln = 0
-            for yy in range(sy0, sy1):
-                for xx in range(sx0, sx1):
-                    area += 1
-                    if wp[xx, yy]:
-                        wn += 1
-                    if lp[xx, yy]:
-                        ln += 1
-            if area and ln * 100 >= area * 4:
-                bp[ox, oy] = 0
-            elif area and wn * 100 >= area * 40:
-                bp[ox, oy] = 255
-    canvas = Image.new("L", (W, H), 0)
-    canvas.paste(bw, ((W - nw) // 2, (H - nh) // 2))
-    return canvas
+    for group in _components(thick, 255):
+        if len(group) < 12:
+            for x, y in group:
+                tp[x, y] = 0
+    return _paste_oled(white, thick, 7, 40)
 
 
 def clip_frames(name):
     count = 4 if name == "smile" else 8
     paths = _sample(extract_clip(name), count)
-    if name == "smile":
-        return [_smile_scaled(path) for path in paths]
-    return [_figure(path, "cry") for path in paths]
+    return [_clip_face(path, name) for path in paths]
 
 
 def _pack(name, image):
@@ -682,7 +684,7 @@ def _pack(name, image):
         for x in range(W):
             if pix[x, y]:
                 lit += 1
-    if not 800 < lit < 7200:
+    if not 500 < lit < 7200:
         raise RuntimeError("%s has %d lit pixels" % (name, lit))
     check = 0
     for y in range(H):
