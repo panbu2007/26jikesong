@@ -1,0 +1,224 @@
+import asyncio
+import json
+import shutil
+import wave
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from backend.app import create_app
+from backend.config import DATA_DIR, ROOT, Settings
+from backend.hardware.serial_bridge import SerialBridge
+from backend.schemas import Esp32Telemetry, OledStatePayload, SystemStateSnapshot, client_adapter
+
+
+@pytest.fixture
+def paths(tmp_path):
+    library = tmp_path / "audio_library"
+    library.mkdir()
+    manifest = library / "manifest.json"
+    shutil.copyfile(ROOT / "audio_library" / "manifest.json", manifest)
+    for profile in json.loads(manifest.read_text(encoding="utf-8"))["profiles"]:
+        (library / profile["id"]).mkdir()
+    (library / "ambient").mkdir()
+    return library, tmp_path / "data" / "hippocampus.json"
+
+
+@pytest.fixture
+def client(paths):
+    with TestClient(create_app(Settings(), library_dir=paths[0], memory_path=paths[1], hardware=False)) as client:
+        yield client
+
+
+def until(ws, kind="STATE_SNAPSHOT", predicate=lambda payload: True):
+    for _ in range(45):
+        message = ws.receive_json()
+        if message["type"] == kind and predicate(message["payload"]):
+            return message["payload"]
+    pytest.fail(f"missing message {kind}")
+
+
+def send(ws, kind, **payload):
+    ws.send_json({"type": kind, "payload": payload})
+
+
+def test_health_and_state(client):
+    assert client.get("/api/health").json()["status"] == "ok"
+    raw = client.get("/api/state").json()
+    state = SystemStateSnapshot.model_validate(raw)
+    assert state.dwell_seconds == 3.5
+    assert len(state.synapses) == 5 and raw["synapses"][0]["from"] == "STUDY"
+    assert state.oled_driver_mode == "SPI_7PIN" and not state.serial_connected
+    assert len(state.oled_state.spectrum) == 6
+
+
+def test_rescan_and_static_audio(client, paths):
+    library, _ = paths
+    before = client.get("/api/library").json()
+    assert len(before["profiles"]) == 7 and len(before["ambient"]) == 2
+    path = library / "piano_calm" / "子目录" / "琴 & 雨 #1.WaV"
+    path.parent.mkdir()
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\0\0" * 160)
+    ambient = library / "ambient" / "rain.ogg"
+    ambient.write_bytes(b"OggS")
+    data = client.post("/api/library/rescan").json()
+    piano = next(p for p in data["profiles"] if p["id"] == "piano_calm")
+    track = next(t for t in piano["tracks"] if t["title"] == path.stem)
+    assert client.get(track["url"]).content == path.read_bytes()
+    assert data["ambient"][0]["tracks"][0]["title"] == "rain"
+    path.unlink()
+    data = client.post("/api/library/rescan").json()
+    assert track not in data["profiles"][0]["tracks"]
+
+
+def test_mock_broadcast_and_oled(client):
+    with client.websocket_connect("/ws") as first, client.websocket_connect("/ws") as second:
+        for ws in (first, second):
+            assert ws.receive_json()["type"] == "STATE_SNAPSHOT"
+        send(first, "MOCK_INJECT", activity="GAMING", lux=219, dist_cm=65, gaze_active=True,
+             oled_cue="SYNAPSE_WINK")
+        for ws in (first, second):
+            until(ws, "BRAIN_LOG", lambda d: "虚拟注入" in d["message"])
+            state = until(ws)
+            assert state["activity"] == "GAMING" and state["current_profile"] == "epic_battle"
+            assert state["light_level"] == "DARK" and state["gaze_active"]
+            assert not state["esp32"]["presence"] and state["esp32"]["dist_cm"] == 65
+            assert state["oled_state"]["one_shot_anim"] == "wink"
+        send(second, "SPECTRUM_FRAME", spectrum=[0, 4, 30, 60, 85, 100])
+        assert until(first)["oled_state"]["spectrum"] == [0, 4, 30, 60, 85, 100]
+
+
+def test_mode_queue_reset_persistence(client, paths):
+    with client.websocket_connect("/ws") as ws:
+        until(ws)
+        send(ws, "MODE_SWITCH", mode="PROD_MODE")
+        assert until(ws)["dwell_seconds"] == 35
+        send(ws, "USER_UTTERANCE_TEXT", text="播放")
+        assert until(ws)["playing"]
+        send(ws, "TRACK_EVENT", event="TRACK_SKIPPED_EARLY", elapsed_s=10)
+        assert until(ws)["synapses"][0]["weight"] == 0.53
+        send(ws, "MOCK_INJECT", activity="CODING", gesture="record")
+        state = until(ws)
+        assert state["current_profile"] == "piano_calm" and state["next_track_profile"] == "lofi_beats"
+        assert len(state["reflexes"]) == 1
+        send(ws, "MOCK_INJECT", tap_action="double_tap")
+        assert until(ws)["current_profile"] == "lofi_beats"
+        send(ws, "RESET_PRIORS")
+        until(ws, "BRAIN_LOG", lambda p: "出厂先验已恢复" in p["message"])
+        state = until(ws)
+        factory = json.loads((DATA_DIR / "innate_priors.json").read_text(encoding="utf-8"))
+        saved = json.loads(paths[1].read_text(encoding="utf-8"))
+        assert state["mode"] == saved["mode"] == "PROD_MODE"
+        for key in ("synapses", "working_memory", "reflexes"):
+            assert state[key] == saved[key] == factory[key]
+    with TestClient(create_app(Settings(), library_dir=paths[0], memory_path=paths[1], hardware=False)) as restarted:
+        assert restarted.get("/api/state").json()["mode"] == "PROD_MODE"
+
+
+def test_invalid_frame_is_recoverable(client):
+    with client.websocket_connect("/ws") as ws:
+        until(ws)
+        ws.send_text("bad json")
+        until(ws, "BRAIN_LOG", lambda log: "消息校验失败" in log["message"])
+        send(ws, "MOCK_INJECT", light_level="BRIGHT", dist_cm=64.9, oled_cue="AMBIENT_RAIN")
+        state = until(ws)
+        assert state["esp32"]["presence"] and state["oled_state"]["rain_overlay"]
+
+
+def test_two_players_confirm_same_finished_track_once(client):
+    with client.websocket_connect("/ws") as first, client.websocket_connect("/ws") as second:
+        revision = until(first)["playback_revision"]
+        until(second)
+        send(first, "USER_UTTERANCE_TEXT", text="播放")
+        for ws in (first, second):
+            assert until(ws)["playing"]
+        for ws in (first, second):
+            send(ws, "TRACK_EVENT", event="TRACK_FINISHED", elapsed_s=60, playback_revision=revision)
+        for _ in range(2):
+            state = until(first)
+            assert state["synapses"][0]["weight"] == 0.70
+            assert state["playback_revision"] == revision + 1
+
+
+def test_candidate_dwell_and_disconnect(client, monkeypatch):
+    from backend.perception import scene_gate
+
+    now = [120.0]
+    monkeypatch.setattr(scene_gate, "monotonic", lambda: now[0])
+    with client.websocket_connect("/ws") as ws:
+        until(ws)
+        send(ws, "MOCK_INJECT", candidate_activity="RELAX")
+        state = until(ws)
+        assert state["candidate_activity"] == "RELAX" and state["activity"] == "STUDY"
+        now[0] += 4
+        state = until(ws, predicate=lambda p: p["activity"] == "RELAX")
+        assert state["candidate_activity"] is None
+    with client.websocket_connect("/ws") as ws:
+        assert until(ws)["activity"] == "RELAX"
+
+
+@pytest.mark.parametrize("spectrum", [[0] * 5, [0] * 7, [0, 1, 2, 3, 4, 101], [0, 1, 2, 3, 4, -1]])
+def test_spectrum_contract(spectrum):
+    with pytest.raises(ValidationError):
+        client_adapter.validate_python({"type": "SPECTRUM_FRAME", "payload": {"spectrum": spectrum}})
+    with pytest.raises(ValidationError):
+        OledStatePayload(spectrum=spectrum)
+
+
+def test_serial_handshake_and_offline_recovery(client):
+    machine = client.app.state.machine
+    frame = Esp32Telemetry(event="ATTENTION_SPIKE", presence=False, dist_cm=90, lux=220,
+                           light_level="BRIGHT", vol=32, tap_action="none")
+    client.portal.call(machine.on_serial, frame, "COM-test")
+    state = client.get("/api/state").json()
+    assert state["serial_connected"] and state["serial_port"] == "COM-test"
+    assert state["oled_state"]["vol"] == 32
+    client.portal.call(machine.disconnected)
+    state = client.get("/api/state").json()
+    assert not state["serial_connected"] and state["esp32"]["vol"] == 70
+
+
+def test_serial_json_lines_and_one_shot(monkeypatch):
+    bridge = SerialBridge("COM-fixture", 115200)
+    frame = bridge.offline_telemetry()
+    line = frame.model_dump_json().encode() + b"\n"
+    chunks = [b"MicroPython REPL\r\n" + line[:9], line[9:]]
+    writes, received = [], []
+    finished = asyncio.Event()
+
+    class Port:
+        in_waiting = 8192
+
+        def read(self, size):
+            return chunks.pop(0) if chunks else b""
+
+        def write(self, data):
+            writes.append(data)
+            return len(data)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(bridge, "_open", lambda name: Port())
+    oled = OledStatePayload(one_shot_anim="wink", title="灵犀声场", save_prefs={"study_vol": 65})
+
+    async def exchange():
+        task = asyncio.create_task(bridge.run(
+            lambda data, name: received.append((data, name)), finished.set, lambda: (1, oled)))
+        try:
+            async with asyncio.timeout(2):
+                while len(writes) < 2:
+                    await asyncio.sleep(0.01)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exchange())
+    assert received == [(frame, "COM-fixture")] and finished.is_set()
+    assert all(w.endswith(b"\n") and len(w.splitlines()) == 1 for w in writes)
+    first, second = [OledStatePayload.model_validate_json(w) for w in writes[:2]]
+    assert first == oled and second.title == oled.title
+    assert second.one_shot_anim == "none" and second.save_prefs is None

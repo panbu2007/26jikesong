@@ -1,0 +1,195 @@
+export const activities = ["STUDY", "GAMING", "CODING", "RELAX", "EMPTY"] as const;
+export type Activity = (typeof activities)[number];
+export const activityNames: Record<Activity, string> = {
+  STUDY: "阅读学习",
+  GAMING: "游戏娱乐",
+  CODING: "键盘办公",
+  RELAX: "放松休息",
+  EMPTY: "无人",
+};
+export const profileIds = [
+  "piano_calm",
+  "epic_battle",
+  "lofi_beats",
+  "acoustic_jazz",
+  "gem_pop_rock",
+  "gem_acoustic",
+  "upbeat_pop",
+] as const;
+export type ProfileId = (typeof profileIds)[number];
+export type Target = ProfileId | "SILENCE";
+export type Mode = "DEMO_MODE" | "PROD_MODE";
+export type Light = "BRIGHT" | "DARK";
+export const cues = {
+  IDLE_BREATH: "待机呼吸",
+  WAKE_GAZE: "注视唤醒",
+  THINKING: "思考",
+  TUNE_HAPPY: "开心律动",
+  AMBIENT_RAIN: "雨滴",
+  SYNAPSE_WINK: "眨眼",
+  SHUSH_LOCK: "静音锁",
+  FOCUS_TIMER: "专注钟",
+  BOUNDARY_CONFUSED: "困惑",
+} as const;
+export type Cue = keyof typeof cues;
+export type Mood = "DEFAULT" | "HAPPY" | "TIRED" | "CURIOUS" | "FROZEN";
+export type Spectrum = [number, number, number, number, number, number];
+export type Tap = "none" | "single_tap" | "double_tap";
+export type Brain = "FAST_BRAIN" | "SLOW_BRAIN";
+export interface Telemetry {
+  event: "HEARTBEAT" | "ATTENTION_SPIKE" | "ENCODER_TURN" | "ENCODER_PRESS" | "TOUCH_TAP";
+  presence: boolean;
+  dist_cm: number;
+  lux: number;
+  light_level: Light;
+  vol: number;
+  tap_action: Tap;
+}
+export interface Oled {
+  oled_cue: Cue;
+  mood: Mood;
+  one_shot_anim: "none" | "wink" | "confused" | "laugh";
+  rain_overlay: boolean;
+  privacy_lock: boolean;
+  spectrum: Spectrum;
+  title: string;
+  toast: string;
+  vol: number;
+  focus_progress: number | null;
+  save_prefs: Record<string, unknown> | null;
+}
+export interface Edge {
+  from: Activity;
+  light: Light | "ANY";
+  to: Target;
+  weight: number;
+  origin: string;
+  updated_at: string;
+}
+export interface WorkingMemory {
+  active: boolean;
+  override_profile: Target | null;
+  override_track: string | null;
+  reason: string | null;
+  expires_after_tracks: number;
+}
+export interface Reflex {
+  id: string;
+  label: string;
+  pose_vector: number[];
+  action: "PAUSE_MUTE" | "NEXT_TRACK";
+  requires_gaze: boolean;
+  learned_from_utterance: string;
+}
+export interface Track {
+  title: string;
+  url: string;
+}
+export interface Preset {
+  waveform: OscillatorType;
+  root_hz: number;
+  bpm: number;
+  cutoff_hz: number;
+  notes: number[];
+}
+export interface Profile {
+  id: ProfileId;
+  name: string;
+  artist: string | null;
+  energy: number;
+  vocal: boolean;
+  synth: Preset;
+  tracks: Track[];
+}
+export interface Ambient {
+  id: "rain" | "campfire";
+  name: string;
+  filename: string;
+  gain: number;
+  synth: string;
+  tracks: Track[];
+}
+export interface Library {
+  profiles: Profile[];
+  ambient: Ambient[];
+  ambient_tracks: Track[];
+}
+export interface Snapshot {
+  mode: Mode;
+  study_quiet_ducking: boolean;
+  synapses: Edge[];
+  working_memory: WorkingMemory;
+  reflexes: Reflex[];
+  activity: Activity;
+  candidate_activity: Activity | null;
+  candidate_progress: number;
+  dwell_seconds: number;
+  light_level: Light;
+  gaze_active: boolean;
+  esp32: Telemetry;
+  serial_connected: boolean;
+  serial_port: string | null;
+  oled_driver_mode: "SPI_7PIN" | "I2C_4PIN";
+  current_profile: Target;
+  current_track: Track | null;
+  playback_revision: number;
+  next_track_profile: Target | null;
+  next_track: Track | null;
+  playing: boolean;
+  rain_enabled: boolean;
+  focus_remaining_s: number | null;
+  oled_state: Oled;
+  oled_revision: number;
+  library_revision: number;
+}
+export interface Mock {
+  activity?: Activity;
+  candidate_activity?: Activity;
+  light_level?: Light;
+  lux?: number;
+  vol?: number;
+  dist_cm?: number;
+  gaze_active?: boolean;
+  tap_action?: Tap;
+  oled_cue?: Cue;
+  mood?: Mood;
+  gesture?: "record" | "trigger";
+}
+export interface Log {
+  brain: Brain;
+  timestamp: string;
+  message: string;
+}
+export interface AudioCommand {
+  command:
+    | "CROSSFADE_TO"
+    | "QUEUE_NEXT"
+    | "SET_DUCKING"
+    | "SET_AMBIENT"
+    | "PLAY_TTS_OR_CHIME"
+    | "PAUSE_MUTE"
+    | "RESUME";
+  profile: Target | null;
+  track: Track | null;
+  gain: number | null;
+  enabled: boolean | null;
+  duration_s: number;
+}
+export type ServerMessage =
+  | { type: "STATE_SNAPSHOT"; payload: Snapshot }
+  | { type: "BRAIN_LOG"; payload: Log }
+  | { type: "AUDIO_COMMAND"; payload: AudioCommand };
+export type ClientMessage =
+  | { type: "MODE_SWITCH"; payload: { mode: Mode } }
+  | { type: "RESET_PRIORS"; payload: Record<string, never> }
+  | { type: "MOCK_INJECT"; payload: Mock }
+  | { type: "SPECTRUM_FRAME"; payload: { spectrum: Spectrum } }
+  | {
+      type: "TRACK_EVENT";
+      payload: {
+        event: "TRACK_SKIPPED_EARLY" | "TRACK_FINISHED";
+        elapsed_s: number;
+        playback_revision?: number;
+      };
+    }
+  | { type: "USER_UTTERANCE_TEXT"; payload: { text: string } };

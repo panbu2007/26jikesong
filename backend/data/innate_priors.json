@@ -1,0 +1,54 @@
+{
+  "mode": "DEMO_MODE",
+  "study_quiet_ducking": false,
+  "synapses": [
+    {
+      "from": "STUDY",
+      "light": "ANY",
+      "to": "piano_calm",
+      "weight": 0.65,
+      "origin": "innate_prior",
+      "updated_at": "09:30:00"
+    },
+    {
+      "from": "STUDY",
+      "light": "ANY",
+      "to": "SILENCE",
+      "weight": 0.1,
+      "origin": "innate_prior",
+      "updated_at": "09:30:00"
+    },
+    {
+      "from": "GAMING",
+      "light": "ANY",
+      "to": "epic_battle",
+      "weight": 0.72,
+      "origin": "innate_prior",
+      "updated_at": "09:30:00"
+    },
+    {
+      "from": "CODING",
+      "light": "ANY",
+      "to": "lofi_beats",
+      "weight": 0.68,
+      "origin": "innate_prior",
+      "updated_at": "09:30:00"
+    },
+    {
+      "from": "RELAX",
+      "light": "ANY",
+      "to": "acoustic_jazz",
+      "weight": 0.66,
+      "origin": "innate_prior",
+      "updated_at": "09:30:00"
+    }
+  ],
+  "working_memory": {
+    "active": false,
+    "override_profile": null,
+    "override_track": null,
+    "reason": null,
+    "expires_after_tracks": 0
+  },
+  "reflexes": []
+}

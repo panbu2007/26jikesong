@@ -1,0 +1,161 @@
+import { useEffect, useState } from "react";
+import { Clock3, Hand, Layers2, Radio, RotateCcw, Usb, Waypoints } from "lucide-react";
+import { useConsole } from "./useConsole";
+import { type Mock } from "./contracts";
+import Perception from "./components/Perception";
+import SynapseGraph from "./components/SynapseGraph";
+import Player from "./components/Player";
+import { EventFeed, Injection } from "./components/Inspector";
+
+function LocalClock() {
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <time className="clock">
+      <Clock3 size={13} />
+      {now.toLocaleTimeString("en-GB", { hour12: false })}
+    </time>
+  );
+}
+
+export default function App() {
+  const { state, library, logs, online, send, engine, rescan, notice, setNotice } = useConsole();
+  const inject = (payload: Mock) => send({ type: "MOCK_INJECT", payload });
+  const submit = async (text: string) => {
+    try {
+      await engine.unlock();
+    } catch {
+      setNotice("本机音频输出未就绪");
+    }
+    return send({ type: "USER_UTTERANCE_TEXT", payload: { text } });
+  };
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <img src="/signal.svg" width="33" height="33" alt="" />
+          <span>SynapBox</span>
+          <b>· 灵犀声场</b>
+        </div>
+        <div className="status-group">
+          <span className={"connection " + (online ? "connected" : "")}>
+            <i className="dot" />
+            WebSocket {online ? "在线" : "连接中"}
+          </span>
+          <span className="hardware-status">
+            <Usb size={13} />
+            {state?.oled_driver_mode === "I2C_4PIN" ? "4-Pin I2C OLED" : "7-Pin SPI OLED"}
+            <b>/</b>
+            {online ? (state?.serial_connected ? state.serial_port : "离线仿真中") : "等待遥测"}
+          </span>
+        </div>
+      </header>
+      <main className="workspace">
+        <div className="workspace-bar">
+          <div className="page-title">
+            <span className="title-rule" />
+            <h1>声场控制台</h1>
+            <span className="console-clock">
+              <LocalClock />
+            </span>
+          </div>
+          <div className="global-actions">
+            <div className="mode-group" aria-label="稳态驻留档位">
+              {(["DEMO_MODE", "PROD_MODE"] as const).map((mode, i) => (
+                <button
+                  key={mode}
+                  aria-pressed={state?.mode === mode}
+                  disabled={!online}
+                  onClick={() => send({ type: "MODE_SWITCH", payload: { mode } })}
+                >
+                  {i ? "日常档" : "Demo 档"} <small>{i ? "35s" : "3.5s"}</small>
+                </button>
+              ))}
+            </div>
+            <button
+              className="reset"
+              disabled={!online}
+              onClick={() => send({ type: "RESET_PRIORS", payload: {} })}
+            >
+              <RotateCcw size={14} />
+              重置出厂先验
+            </button>
+          </div>
+        </div>
+        {state ? (
+          <div className="console-grid">
+            <Perception state={state} />
+            <div className="column">
+              <SynapseGraph state={state} library={library} />
+              <section className="panel memory">
+                <header className="panel-head">
+                  <h2>
+                    <Layers2 />
+                    工作记忆
+                  </h2>
+                  <span className="micro mono">
+                    {state.working_memory.active ? "ACTIVE" : "STANDBY"}
+                  </span>
+                </header>
+                <div className="memory-row">
+                  <span className="memory-icon">
+                    <Layers2 size={18} />
+                  </span>
+                  <div>
+                    <strong>
+                      {state.working_memory.active
+                        ? state.working_memory.override_track || state.working_memory.override_profile
+                        : "暂无临时点播"}
+                    </strong>
+                    <small>
+                      {state.working_memory.active ? state.working_memory.reason : "单次点播插槽"}
+                    </small>
+                  </div>
+                  <span className="slot-count">{state.working_memory.expires_after_tracks} 首</span>
+                </div>
+                <div className="reflex-row">
+                  <span>
+                    <Hand size={14} />
+                    已习得手势
+                  </span>
+                  <b>{state.reflexes.map((r) => r.label).join("、") || "暂无记录"}</b>
+                </div>
+              </section>
+              <Player
+                state={state}
+                library={library}
+                engine={engine}
+                send={send}
+                online={online}
+                rescan={rescan}
+                warn={setNotice}
+              />
+            </div>
+            <aside className="column">
+              <EventFeed logs={logs} submit={submit} online={online} />
+              <Injection state={state} inject={inject} online={online} />
+            </aside>
+          </div>
+        ) : (
+          <div className="connect-wait">
+            <Radio size={22} />
+            <h2>正在连接状态总线</h2>
+            <span>等待本地 FastAPI 服务 · 127.0.0.1:8000</span>
+          </div>
+        )}
+        <footer>
+          <a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">
+            <Waypoints size={13} /> HTTP 接口文档 ↗
+          </a>
+          <span>
+            ESP32-S3<span className="footer-divider">/</span>SSD1309 · 2.42″
+          </span>
+        </footer>
+      </main>
+      {notice && <output className="notice">{notice}</output>}
+    </div>
+  );
+}

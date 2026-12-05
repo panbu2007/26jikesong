@@ -1,0 +1,168 @@
+{
+  "profiles": [
+    {
+      "id": "piano_calm",
+      "name": "轻柔钢琴",
+      "energy": 0.25,
+      "vocal": false,
+      "synth": {
+        "waveform": "sine",
+        "root_hz": 220,
+        "bpm": 68,
+        "cutoff_hz": 1050,
+        "notes": [
+          0,
+          4,
+          7,
+          12,
+          7,
+          4
+        ]
+      }
+    },
+    {
+      "id": "epic_battle",
+      "name": "高燃电子",
+      "energy": 0.92,
+      "vocal": false,
+      "synth": {
+        "waveform": "sawtooth",
+        "root_hz": 110,
+        "bpm": 146,
+        "cutoff_hz": 2600,
+        "notes": [
+          0,
+          0,
+          7,
+          12,
+          3,
+          7,
+          10,
+          7
+        ]
+      }
+    },
+    {
+      "id": "lofi_beats",
+      "name": "Lo-Fi 节拍",
+      "energy": 0.5,
+      "vocal": false,
+      "synth": {
+        "waveform": "triangle",
+        "root_hz": 164.81,
+        "bpm": 84,
+        "cutoff_hz": 780,
+        "notes": [
+          0,
+          7,
+          10,
+          3,
+          7,
+          5
+        ]
+      }
+    },
+    {
+      "id": "acoustic_jazz",
+      "name": "原声爵士",
+      "energy": 0.3,
+      "vocal": false,
+      "synth": {
+        "waveform": "triangle",
+        "root_hz": 196,
+        "bpm": 94,
+        "cutoff_hz": 1500,
+        "notes": [
+          0,
+          4,
+          7,
+          11,
+          14,
+          7
+        ]
+      }
+    },
+    {
+      "id": "gem_pop_rock",
+      "name": "流行摇滚",
+      "energy": 0.85,
+      "vocal": true,
+      "artist": "邓紫棋",
+      "synth": {
+        "waveform": "square",
+        "root_hz": 146.83,
+        "bpm": 126,
+        "cutoff_hz": 1750,
+        "notes": [
+          0,
+          3,
+          7,
+          10,
+          12,
+          10,
+          7,
+          3
+        ]
+      }
+    },
+    {
+      "id": "gem_acoustic",
+      "name": "不插电弹唱",
+      "energy": 0.4,
+      "vocal": true,
+      "artist": "邓紫棋",
+      "synth": {
+        "waveform": "sine",
+        "root_hz": 174.61,
+        "bpm": 76,
+        "cutoff_hz": 1150,
+        "notes": [
+          0,
+          5,
+          9,
+          7,
+          4,
+          0
+        ]
+      }
+    },
+    {
+      "id": "upbeat_pop",
+      "name": "轻快流行",
+      "energy": 0.78,
+      "vocal": true,
+      "synth": {
+        "waveform": "sawtooth",
+        "root_hz": 196,
+        "bpm": 118,
+        "cutoff_hz": 2000,
+        "notes": [
+          0,
+          4,
+          7,
+          9,
+          7,
+          4,
+          2,
+          5
+        ]
+      }
+    }
+  ],
+  "ambient": [
+    {
+      "id": "rain",
+      "name": "窗外雨声",
+      "filename": "rain",
+      "gain": 0.2,
+      "synth": "filtered_noise"
+    },
+    {
+      "id": "campfire",
+      "name": "壁炉柴火",
+      "filename": "campfire",
+      "gain": 0.14,
+      "synth": "crackle"
+    }
+  ]
+}

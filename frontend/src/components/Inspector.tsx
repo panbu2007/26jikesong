@@ -1,0 +1,234 @@
+import { useState } from "react";
+import {
+  Activity as Pulse,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Fingerprint,
+  FlaskConical,
+  Moon,
+  Play,
+  Send,
+  Sun,
+  Terminal,
+} from "lucide-react";
+import {
+  activities,
+  cues,
+  type Brain,
+  type Cue,
+  type Log,
+  type Mock,
+  type Snapshot,
+} from "../contracts";
+
+export function EventFeed({
+  logs,
+  submit,
+  online,
+}: {
+  logs: Log[];
+  submit: (text: string) => Promise<boolean>;
+  online: boolean;
+}) {
+  const [filter, setFilter] = useState<Brain>();
+  const [text, setText] = useState("");
+  const visible = logs.filter((l) => !filter || l.brain === filter);
+  return (
+    <section className="panel events">
+      <header className="panel-head">
+        <h2>
+          <Pulse />
+          双脑事件流
+        </h2>
+        <span className={"live-tag " + (online ? "linked" : "")}>
+          <i className="dot" /> {online ? "实时" : "离线"}
+        </span>
+      </header>
+      <div className="brain-filters">
+        {(["FAST_BRAIN", "SLOW_BRAIN"] as const).map((brain, i) => (
+          <button
+            key={brain}
+            aria-pressed={filter === brain}
+            className={!filter || filter === brain ? "on" : ""}
+            onClick={() => setFilter(filter === brain ? undefined : brain)}
+          >
+            <i className={"dot " + (i ? "amber" : "green")} />
+            System {i + 1} {i ? "慢脑" : "快脑"}
+          </button>
+        ))}
+      </div>
+      <div className="log-scroll" role="log" aria-live="off">
+        {visible.map((log, i) => (
+          <div
+            className={"log-entry " + (log.brain === "SLOW_BRAIN" ? "slow" : "fast")}
+            key={log.timestamp + log.message + i}
+          >
+            <i className="log-node" />
+            <div className="log-meta">
+              <span>{log.brain === "FAST_BRAIN" ? "SYSTEM 1" : "SYSTEM 2"}</span>
+              <time>{new Date(log.timestamp).toLocaleTimeString("en-GB", { hour12: false })}</time>
+            </div>
+            <div>{log.message}</div>
+          </div>
+        ))}
+        {!visible.length && <p className="empty-line">等待通道事件</p>}
+      </div>
+      <form
+        className="command"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (text.trim() && (await submit(text.trim()))) setText("");
+        }}
+      >
+        <Terminal size={15} />
+        <input
+          aria-label="快捷文本指令"
+          maxLength={512}
+          value={text}
+          disabled={!online}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="输入指令，如「叠一层雨声」"
+        />
+        <button aria-label="发送指令" disabled={!text.trim() || !online}>
+          <Send size={14} />
+        </button>
+      </form>
+    </section>
+  );
+}
+
+const shortNames = ["学习", "游戏", "办公", "休息", "无人"];
+export function Injection({
+  state,
+  inject,
+  online,
+}: {
+  state: Snapshot;
+  inject: (value: Mock) => void;
+  online: boolean;
+}) {
+  const [open, setOpen] = useState(true);
+  const [candidate, setCandidate] = useState(false);
+  const [cue, setCue] = useState<Cue>("SYNAPSE_WINK");
+  return (
+    <section className="panel injector">
+      <button className="panel-head drawer-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <h2>
+          <FlaskConical />
+          离线仿真注入
+        </h2>
+        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+      </button>
+      {open && (
+        <fieldset className="inject-body" disabled={!online}>
+          <div className="field-label">
+            <span>活动稳态</span>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={candidate}
+                onChange={(e) => setCandidate(e.target.checked)}
+              />
+              验证驻留
+            </label>
+          </div>
+          <div className="segment scenes">
+            {activities.map((id, i) => (
+              <button
+                key={id}
+                title={id}
+                aria-label={"注入 " + id}
+                aria-pressed={state.activity === id}
+                onClick={() => inject(candidate ? { candidate_activity: id } : { activity: id })}
+              >
+                {shortNames[i]}
+              </button>
+            ))}
+          </div>
+          <div className="control-row">
+            <span>环境光照</span>
+            <div className="segment">
+              <button
+                aria-pressed={state.light_level === "BRIGHT"}
+                onClick={() => inject({ light_level: "BRIGHT" })}
+              >
+                <Sun />
+                明亮
+              </button>
+              <button
+                aria-pressed={state.light_level === "DARK"}
+                onClick={() => inject({ light_level: "DARK" })}
+              >
+                <Moon />
+                暗光
+              </button>
+            </div>
+          </div>
+          <label className="field-label distance">
+            <span>入座距离</span>
+            <b className="mono">{state.esp32.dist_cm.toFixed(1)} cm</b>
+          </label>
+          <input
+            className="distance-range"
+            aria-label="模拟入座距离"
+            type="range"
+            min="0"
+            max="400"
+            step="0.5"
+            value={state.esp32.dist_cm}
+            onChange={(e) => inject({ dist_cm: Number(e.target.value) })}
+          />
+          <div className="control-row">
+            <span>
+              <Eye />
+              正脸注视
+            </span>
+            <button
+              className="switch"
+              role="switch"
+              aria-label="模拟正脸注视"
+              aria-checked={state.gaze_active}
+              onClick={() => inject({ gaze_active: !state.gaze_active })}
+            >
+              <i />
+            </button>
+          </div>
+          <div className="control-row">
+            <span>
+              <Fingerprint />
+              金属触摸
+            </span>
+            <button className="small-action" onClick={() => inject({ tap_action: "double_tap" })}>
+              模拟双击
+            </button>
+          </div>
+          <div className="control-row">
+            <span>手势反射</span>
+            <div className="tiny-actions">
+              <button onClick={() => inject({ gesture: "record" })}>录制</button>
+              <button onClick={() => inject({ gesture: "trigger" })}>触发</button>
+            </div>
+          </div>
+          <div className="cue-row">
+            <label htmlFor="cue">OLED 反馈</label>
+            <select id="cue" value={cue} onChange={(e) => setCue(e.target.value as Cue)}>
+              {Object.entries(cues).map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            <button
+              aria-label="触发 OLED 动画"
+              title="触发 OLED 动画"
+              onClick={() => inject({ oled_cue: cue })}
+            >
+              <Play size={13} />
+            </button>
+          </div>
+        </fieldset>
+      )}
+    </section>
+  );
+}
