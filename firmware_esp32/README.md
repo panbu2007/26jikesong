@@ -21,6 +21,6 @@
 
 自检后将 `main.py` 上传为设备根目录的 `/main.py`。退出 Thonny 释放串口，复位开发板，再在电脑运行根目录的 `start_dev.ps1`。主机只有收到符合协议的遥测包后才显示串口在线。AUTO 枚举常用 ESP32 USB/串口桥，其他 USB 转串口芯片可在 `.env` 中指定 `ESP32_SERIAL_PORT=COMx`。
 
-主循环用同一个 USB REPL 串口，115200 波特，按 LF 分帧。板端约 10 Hz 发送完整心跳，并即时发送交互事件。主机约 12 Hz 下发 OLED 状态，单次动画按事件触发。中文曲名用 uFont 的 BMFont 从 `/vendor/unifont-14-12917-16.v3.bmf` 按需读字，渲染后缓存像素并滚动显示。
+主循环用同一个 USB REPL 串口，115200 波特，按 LF 分帧。板端约 10 Hz 采样环境，每 500 ms 发送一次完整心跳。环境状态变化和交互事件即时发送。主机约 12 Hz 下发 OLED 状态，单次动画按事件触发。中文曲名用 uFont 的 BMFont 从 `/vendor/unifont-14-12917-16.v3.bmf` 按需读字，渲染后缓存像素并滚动显示。
 
 在网页注入 `SYNAPSE_WINK` 或 `AMBIENT_RAIN` 可检查下行。在板上旋动编码器或双击可检查上行。返回 Thonny 自检前，请先在启动服务的 PowerShell 按 Ctrl+C 释放串口。

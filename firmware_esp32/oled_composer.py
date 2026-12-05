@@ -9,6 +9,7 @@ import pin_config as cfg
 if "/vendor" not in sys.path:
     sys.path.append("/vendor")
 import roboeyes
+from hand_gestures import HandGesturePlayer
 from ssd1309 import Display
 from ufont import BMFont
 
@@ -43,6 +44,7 @@ class OledComposer:
         self.strip, self.label = None, None
         self.last_anim = "none"
         self.frame, self.dark = 0, None
+        self.gestures = HandGesturePlayer()
         self.eyes = roboeyes.RoboEyes(self.fb, 128, 42, frame_rate=25, on_show=self._present)
         self.eyes.eyes_width(30, 30)
         self.eyes.eyes_height(21, 21)
@@ -59,20 +61,42 @@ class OledComposer:
     def anim_confused(self):
         self.eyes.confuse()
 
-    def apply(self, payload):
-        self.state.update(payload)
+    def _restore_eyes(self):
         mood = self.state.get("mood", "DEFAULT")
         self.eyes.mood = getattr(roboeyes, mood, roboeyes.DEFAULT)
         self.eyes.position = roboeyes.E if mood == "CURIOUS" else roboeyes.DEFAULT
+
+    def play_gesture(self, name, duration_ms=1900):
+        """触发手势叠加动画并同步协调眼神。"""
+        eye_cfg = self.gestures.trigger(name, duration_ms)
+        if not eye_cfg:
+            return False
+        mood_name, ex, ey, eye_action = eye_cfg
+        self.eyes.mood = getattr(roboeyes, mood_name, roboeyes.DEFAULT)
+        self.eyes.eyeLxNext = ex
+        self.eyes.eyeLyNext = ey
+        if eye_action == "wink":
+            self.wink()
+        elif eye_action == "laugh":
+            self.eyes.laugh()
+        return True
+
+    def apply(self, payload):
+        self.state.update(payload)
         anim = payload.get("one_shot_anim", "none")
         if anim != self.last_anim:
-            if anim == "wink":
+            if self.gestures.supports(anim):
+                self.play_gesture(anim)
+            elif anim == "wink":
                 self.wink()
             elif anim == "confused":
                 self.anim_confused()
             elif anim == "laugh":
                 self.eyes.laugh()
         self.last_anim = anim
+        # 手势播放期间不让 12Hz 心跳覆盖手势联动的眼神位置和表情
+        if not self.gestures.is_active():
+            self._restore_eyes()
 
     def set_dark(self, dark):
         if dark != self.dark:
@@ -87,11 +111,22 @@ class OledComposer:
             for i in range(9):
                 y = (self.frame * 2 + i * 13) % 42
                 fb.vline((i * 29 + 5) % 128, y, 3, 1)
-        if state.get("privacy_lock"):
+
+        # 1) 绘制手部动作叠加层；播完即恢复常规眼神
+        _, just_ended = self.gestures.draw(fb)
+        if just_ended:
+            self._restore_eyes()
+
+        # 2) 清空底栏 (y=42..63)，自然裁切从底边滑入/滑出的手部动画
+        fb.fill_rect(0, 42, 128, 22, 0)
+
+        # shush 手势期间暂让位，避免与中间隐私锁图标重叠
+        if state.get("privacy_lock") and self.gestures.name != "shush":
             fb.fill_rect(53, 9, 22, 22, 0)
             fb.rect(59, 11, 10, 10, 1)
             fb.fill_rect(56, 18, 16, 11, 1)
             fb.vline(64, 21, 5, 0)
+
         progress = state.get("focus_progress")
         if state.get("oled_cue") == "FOCUS_TIMER":
             fb.rect(2, 3, 8, 8, 1)

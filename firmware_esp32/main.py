@@ -9,18 +9,25 @@ import uasyncio as asyncio
 from oled_composer import OledComposer, create_display
 from sensors import Sensors
 
+SAMPLE_INTERVAL_MS = 100
+HEARTBEAT_INTERVAL_MS = 500
+
 
 async def sample(sensors, oled):
-    last = time.ticks_add(time.ticks_ms(), -100)
+    now = time.ticks_ms()
+    last_sample = time.ticks_add(now, -SAMPLE_INTERVAL_MS)
+    last_heartbeat = time.ticks_add(now, -HEARTBEAT_INTERVAL_MS)
     while True:
         now = time.ticks_ms()
-        if time.ticks_diff(now, last) >= 100:
+        if time.ticks_diff(now, last_sample) >= SAMPLE_INTERVAL_MS:
             changed = sensors.sample_environment()
             oled.set_dark(sensors.light_level == "DARK")
             if changed:
                 print(json.dumps(sensors.packet("ATTENTION_SPIKE")))
+            last_sample = now
+        if time.ticks_diff(now, last_heartbeat) >= HEARTBEAT_INTERVAL_MS:
             print(json.dumps(sensors.packet()))
-            last = now
+            last_heartbeat = now
         for packet in sensors.events(now):
             oled.state["vol"] = sensors.vol
             print(json.dumps(packet))
@@ -42,7 +49,10 @@ async def receive(oled):
             ch = stream.read(1)
             if not ch:
                 break
-            if ch in (b"\n", "\n"):
+            # MicroPython prints a warning for mixed bytes and str comparisons.
+            if isinstance(ch, str):
+                ch = ch.encode("utf-8")
+            if ch == b"\n":
                 if buf and not overflow:
                     try:
                         data = json.loads(bytes(buf).decode("utf-8"))
@@ -59,7 +69,7 @@ async def receive(oled):
                 buf = bytearray()
                 overflow = False
             elif len(buf) < 4096:
-                buf.extend(ch.encode("utf-8") if isinstance(ch, str) else ch)
+                buf.extend(ch)
             else:
                 overflow = True
         await asyncio.sleep_ms(3)
