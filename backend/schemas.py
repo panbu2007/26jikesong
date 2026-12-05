@@ -35,7 +35,9 @@ Chime = Literal["confirm", "focus_done", "reject"]
 OledCue = Literal["IDLE_BREATH", "WAKE_GAZE", "THINKING", "TUNE_HAPPY", "AMBIENT_RAIN",
                   "SYNAPSE_WINK", "SHUSH_LOCK", "FOCUS_TIMER", "BOUNDARY_CONFUSED"]
 Mood = Literal["DEFAULT", "HAPPY", "TIRED", "CURIOUS", "FROZEN"]
-Animation = Literal["none", "wink", "confused", "laugh"]
+Animation = Literal["none", "wink", "confused", "laugh", "salute", "ok", "wave", "shush", "thumbs_up"]
+TaffyExpression = Literal["none", "idle", "smile", "angry", "cry", "pout", "surprise", "love",
+                          "dizzy", "wink", "shy", "ok", "salute", "shush"]
 TapAction = Literal["none", "single_tap", "double_tap"]
 DriverMode = Literal["SPI_7PIN", "I2C_4PIN"]
 Percent = Annotated[int, Field(strict=True, ge=0, le=100)]
@@ -96,6 +98,8 @@ class OledStatePayload(Contract):
     oled_cue: OledCue = "IDLE_BREATH"
     mood: Mood = "DEFAULT"
     one_shot_anim: Animation = "none"
+    taffy: TaffyExpression = "none"
+    taffy_elapsed_ms: int = Field(default=0, ge=0)
     rain_overlay: bool = False
     privacy_lock: bool = False
     spectrum: Spectrum = Field(default_factory=lambda: [0] * 6)
@@ -108,8 +112,8 @@ class OledStatePayload(Contract):
 
 class Esp32Telemetry(Contract):
     event: Literal["HEARTBEAT", "ATTENTION_SPIKE", "ENCODER_TURN", "ENCODER_PRESS", "TOUCH_TAP", "INPUT_STATE"]
-    presence: bool | None
-    dist_cm: Distance | None
+    presence: bool | None = None
+    dist_cm: Distance | None = None
     lux: Lux
     light_level: LightLevel
     vol: Percent
@@ -183,6 +187,7 @@ class SystemStateSnapshot(MemoryState):
     serial_port: str | None = None
     oled_driver_mode: DriverMode
     oled_revision: int = 0
+    taffy_companion_mode: bool = False
     library_revision: int = 0
     current_profile: SoundTarget
     preferred_profile: SoundTarget | None = None
@@ -212,6 +217,8 @@ class MockPayload(Contract):
     gesture: Literal["record", "trigger"] | None = None
     oled_cue: OledCue | None = None
     mood: Mood | None = None
+    taffy_companion_mode: bool | None = None
+    taffy: TaffyExpression | None = None
 
     @model_validator(mode="after")
     def consistent(self):

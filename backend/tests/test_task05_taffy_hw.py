@@ -1,0 +1,331 @@
+import asyncio
+import json
+import runpy
+import sys
+import time
+from queue import Queue
+from types import SimpleNamespace
+from typing import get_args
+
+import httpx
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import schemas as s
+from backend.app import create_app
+from backend.brain.llm_router import Intent, LlmRouter
+from backend.config import DATA_DIR, ROOT, Settings
+from backend.core import focus_timer, state_machine
+from backend.core.state_machine import StateMachine
+from backend.hardware import serial_bridge
+from backend.hardware.serial_bridge import SerialBridge
+from backend.library_scanner import LibraryScanner
+from backend.memory.hippocampus import Hippocampus
+from backend.perception.controller import Accompaniment
+from backend.perception.gesture_reflex import HeldGesture
+from backend.perception.scene_gate import RemoteVision, SceneResult
+from firmware_esp32 import taffy_catalog as catalog
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(state_machine, "monotonic", lambda: now[0])
+    monkeypatch.setattr(focus_timer, "monotonic", lambda: now[0])
+    return now
+
+
+@pytest.fixture
+def machine(tmp_path, clock):
+    settings = Settings()
+    memory = Hippocampus(DATA_DIR / "innate_priors.json", tmp_path / "memory.json", settings.DEFAULT_TRANSITION_MODE)
+    return StateMachine(settings, LibraryScanner(ROOT / "audio_library"), memory, lambda msg: None)
+
+
+@pytest.mark.parametrize("face", [entry[0] for entry in catalog.EXPRESSIONS])
+def test_each_manual_preview_expires_on_both_transports(machine, clock, face):
+    messages = []
+    machine.emit = messages.append
+    oled = machine.state.oled_state
+    title = oled.title
+    oled.spectrum = [3, 18, 29, 43, 69, 87]
+    msg = s.client_adapter.validate_python({"type": "MOCK_INJECT", "payload": {"taffy": face}})
+    asyncio.run(machine.handle(msg))
+    revision = machine.oled_revision
+    assert messages[-1].payload.oled_state.taffy == oled.taffy == face
+
+    clock[0] += 2.399
+    machine.tick()
+    assert machine.current_snapshot().oled_state == machine.oled_output()[1]
+    assert machine.oled_output()[1].taffy_elapsed_ms == pytest.approx(2399, abs=1)
+    assert oled.taffy == face
+    clock[0] += 0.002
+    machine.tick()
+    assert machine.state.oled_revision == revision + 1
+    assert machine.oled_output()[1].taffy == messages[-1].payload.oled_state.taffy == "none"
+    assert oled.title == title and oled.spectrum == [3, 18, 29, 43, 69, 87]
+    machine.tick()
+    assert machine.oled_revision == revision + 1
+
+
+def test_events_and_privacy_precedence(machine, clock):
+    face = machine.state.oled_state
+    def say(words):
+        return asyncio.run(machine.utterance(words))
+
+    machine.gaze(True)
+    assert face.taffy == "surprise"
+    machine.gaze(False)
+    assert face.taffy == "surprise"
+    say("以后看书给我放邓紫棋")
+    assert face.taffy == "love"
+    machine.inject(s.MockPayload(gesture="record"))
+    assert face.taffy == "ok"
+    for words in ("现在临时放首晴天", "人声太吵换成纯器乐", "恢复播放"):
+        say(words)
+        assert face.taffy == "smile"
+    say("放刚才那首")
+    assert face.taffy == "wink"
+    say("专注 15 秒后提醒我休息")
+    assert face.taffy == "salute"
+    clock[0] += 15
+    machine.tick()
+    assert face.taffy == "smile"
+    say("今天上海天气怎么样")
+    assert face.taffy == "dizzy"
+    say("暂停")
+    for mode in (False, True):
+        machine.inject(s.MockPayload(taffy_companion_mode=mode, taffy="angry"))
+        machine.cue("SYNAPSE_WINK", taffy="ok")
+        clock[0] += 30
+        machine.tick()
+        assert face.privacy_lock and face.taffy == "shush"
+    say("恢复播放")
+    assert not face.privacy_lock and face.taffy == "smile"
+
+
+@pytest.mark.parametrize(("words", "action", "face"), [("下一首", "NEXT_TRACK", "ok"), ("暂停", "PAUSE_MUTE", "shush")])
+def test_accompanying_gesture_learning_respects_privacy(machine, words, action, face):
+    machine.play(True)
+    machine.state.camera_active = True
+    pose = HeldGesture(np.ones(66) / np.sqrt(66), np.ones(4), (0.2, 0.3), None)
+    pairing = Accompaniment(machine.vision.training_revision, pose)
+    asyncio.run(machine.route_utterance(words, machine.state.activity, pairing))
+    assert machine.state.reflexes[-1].action == action
+    assert machine.state.oled_state.taffy == face
+
+
+@pytest.mark.parametrize(("elapsed", "face", "weight"), [(14.999, "pout", 0.53), (15, "none", 0.65)])
+def test_skip_feedback_highlights_only_a_penalized_edge(machine, clock, elapsed, face, weight):
+    machine.play(True)
+    clock[0] += elapsed
+    machine.tick()
+    asyncio.run(machine.handle(s.TrackEvent(payload=s.TrackEventPayload(event="TRACK_SKIPPED", elapsed_s=elapsed))))
+    assert machine.state.oled_state.taffy == face
+    assert machine.memory.preferred_edge(machine.state.activity, machine.state.light_level).weight == weight
+
+
+def test_companion_context_and_repeated_preview(machine, clock):
+    oled = machine.state.oled_state
+    machine.inject(s.MockPayload(taffy_companion_mode=True))
+    assert oled.taffy == "idle"
+    machine.play(True)
+    clock[0] += 2.5
+    machine.tick()
+    assert oled.taffy == "wink"
+    machine.confirm(s.Activity.GAMING)
+    assert oled.taffy == "smile"
+    machine.inject(s.MockPayload(light_level="DARK"))
+    assert oled.taffy == "shy"
+    machine.inject(s.MockPayload(light_level="BRIGHT", taffy="cry"))
+    clock[0] += 1.5
+    machine.inject(s.MockPayload(taffy="cry"))
+    assert machine.oled_output()[1].taffy_elapsed_ms == 0
+    machine.inject(s.MockPayload(taffy_companion_mode=False))
+    clock[0] += 1
+    machine.tick()
+    assert oled.taffy == "cry"
+    clock[0] += 1.5
+    machine.tick()
+    assert oled.taffy == "none"
+    machine.inject(s.MockPayload(taffy_companion_mode=True))
+    asyncio.run(machine.utterance("以后打游戏时放钢琴"))
+    clock[0] += 3
+    machine.tick()
+    assert oled.taffy == "love"
+    machine.inject(s.MockPayload(taffy_companion_mode=False))
+    assert oled.taffy == "none"
+
+
+def test_light_attention_without_ultrasound_preserves_gaze_and_switches_sound(machine, monkeypatch):
+    asyncio.run(machine.utterance("以后看书给我放邓紫棋"))
+    machine.play(True)
+    machine.gaze(True)
+    requests = []
+    monkeypatch.setattr(machine.vision, "request_scene", requests.append)
+    packet = s.Esp32Telemetry(event="ATTENTION_SPIKE", lux=120, light_level="DARK", vol=70, tap_action="none")
+    machine.on_serial(packet, "COM11")
+    assert packet.presence is None and packet.dist_cm is None and requests == ["ESP32 注意力"]
+    assert machine.state.playing and machine.state.gaze_active and machine.state.current_profile == "gem_acoustic"
+    assert machine.state.oled_state.taffy == "surprise"
+
+
+def port(name, vid=None, pid=None, description=""):
+    return SimpleNamespace(device=name, vid=vid, pid=pid, description=description)
+
+
+def test_auto_skips_bluetooth_and_prioritizes_physical_usb(monkeypatch):
+    ports = [port("COM3", description="蓝牙链接上的标准串行"), port("COM4", description="Bluetooth SPP"),
+             port("COM8"), port("COM2", 0x1234, 9), port("COM7", 0x10C4, 0xEA60),
+             port("COM11", 6790, 0x55D3, "USB-Enhanced-SERIAL CH343")]
+    monkeypatch.setattr(serial_bridge.list_ports, "comports", lambda: ports)
+    assert SerialBridge("AUTO", 115200).candidates() == ["COM11", "COM7", "COM2"]
+    assert SerialBridge("COM3", 115200).candidates() == ["COM3"]
+
+
+def test_input_state_serial_websocket_and_downlink(tmp_path, monkeypatch, clock):
+    packet = {"event": "INPUT_STATE", "presence": None, "dist_cm": None, "lux": 500, "light_level": "BRIGHT",
+              "vol": 70, "tap_action": "none", "raw_adc": 2048, "encoder_count": -2,
+              "encoder_pressed": True, "touch_active": True}
+    line = json.dumps(packet).encode() + b"\n"
+    chunks = [b"MicroPython\r\n" + line[:13], line[13:]]
+    written = Queue()
+
+    class Port:
+        in_waiting = 8192
+        def read(self, size):
+            return chunks.pop(0) if chunks else b""
+        def write(self, data):
+            assert data.endswith(b"\n") and len(data.splitlines()) == 1
+            written.put(json.loads(data))
+            return len(data)
+        def close(self):
+            pass
+
+    def open_port(self, name):
+        assert name == "COM11"
+        return Port()
+
+    def wait_wire(face, elapsed_ms=None):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            frame = written.get(timeout=2)
+            if frame["taffy"] == face and (elapsed_ms is None or frame["taffy_elapsed_ms"] == elapsed_ms):
+                return frame
+        pytest.fail(f"missing serial expression {face}")
+
+    monkeypatch.setattr(serial_bridge.list_ports, "comports", lambda: [port("COM3"), port("COM11", 6790, 0x55D3)])
+    monkeypatch.setattr(SerialBridge, "_open", open_port)
+    with TestClient(create_app(Settings(), memory_path=tmp_path / "memory.json")) as client:
+        with client.websocket_connect("/ws") as ws:
+            wait_wire("none")
+            state = client.get("/api/state").json()
+            assert state["esp32"] == packet and state["serial_port"] == "COM11"
+            ws.send_json({"type": "MOCK_INJECT", "payload": {"taffy": "cry"}})
+            wait_wire("cry", 0)
+            clock[0] += 1.25
+            with client.websocket_connect("/ws") as late:
+                assert late.receive_json()["payload"]["oled_state"]["taffy_elapsed_ms"] == 1250
+            wait_wire("cry", 1250)
+            clock[0] += 1.2
+            assert wait_wire("none")["title"] == state["oled_state"]["title"]
+            while True:
+                msg = ws.receive_json()
+                if msg["type"] == "STATE_SNAPSHOT" and msg["payload"]["oled_revision"] >= 2:
+                    assert msg["payload"]["oled_state"]["taffy"] == "none"
+                    break
+
+
+@pytest.mark.parametrize("kind", ["scene", "intent", "gesture"])
+def test_gateway_fences_and_single_format_retry(kind):
+    objects = {"scene": {"activity": "RELAX", "confidence": 0.85},
+               "intent": {"intent": "PLAYBACK_CONTROL", "action": "RESUME", "reply_tts": '收到 } "{"'},
+               "gesture": {"label": "挥手"}}
+    calls = []
+    def provider(request):
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            return httpx.Response(400, json={"error": "response_format unsupported"})
+        content = "说明 {举例}\n```json\n" + json.dumps(objects[kind]) + "\n```\n结束"
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    settings = Settings(LLM_API_KEY="test", VLM_MODEL="qwen3-vl-plus")
+    transport = httpx.MockTransport(provider)
+    if kind == "intent":
+        result = asyncio.run(LlmRouter(settings, transport).route("请处理"))
+        assert result.intent == Intent.PLAYBACK_CONTROL and result.reply_tts == objects[kind]["reply_tts"]
+    else:
+        result = asyncio.run(RemoteVision(settings, transport).infer(b"test-jpeg", naming=kind == "gesture"))
+        assert result.model_dump(mode="json") == objects[kind]
+    first, second = calls
+    assert first.pop("response_format") == {"type": "json_object"} and second == first
+    if kind == "scene":
+        prompt = first["messages"][0]["content"][0]["text"]
+        assert first["model"] == "qwen3-vl-plus" and all(term in prompt for term in ("主座位", "路人", "EMPTY"))
+
+
+@pytest.mark.parametrize(("status", "expected_calls"), [(400, 2), (401, 1), (503, 1)])
+def test_gateway_errors_stop_retrying(status, expected_calls):
+    calls = []
+    def provider(request):
+        calls.append(request)
+        return httpx.Response(status)
+    router = LlmRouter(Settings(LLM_API_KEY="test"), httpx.MockTransport(provider))
+    assert asyncio.run(router.route("今天上海天气怎么样")).intent == Intent.OUT_OF_SCOPE
+    assert len(calls) == expected_calls
+
+
+def test_low_confidence_keeps_existing_candidate_and_dwell(machine, monkeypatch):
+    machine.candidate(s.Activity.CODING, from_camera=True)
+    since = machine.gate.since
+    vision = machine.vision
+    machine.state.camera_active = True
+    results = iter([SceneResult(activity="EMPTY", confidence=0.649), SceneResult(activity="EMPTY", confidence=0.65)])
+    async def infer(frame):
+        return next(results)
+    monkeypatch.setattr(vision.remote, "infer", infer)
+    async def classify():
+        vision.scene_job = asyncio.create_task(vision._classify(b"frame", vision.camera.generation, "手动"))
+        await vision.scene_job
+    asyncio.run(classify())
+    assert machine.state.candidate_activity == "CODING" and machine.gate.since == since
+    assert machine.state.vlm_status == "low_confidence"
+    asyncio.run(classify())
+    assert machine.state.candidate_activity == "EMPTY" and machine.state.vlm_status == "ready"
+
+
+def test_board_phase_and_bytes_at_every_frame_boundary(monkeypatch):
+    assert {name for name, *_ in catalog.EXPRESSIONS} == set(get_args(s.TaffyExpression)) - {"none"}
+    assert {"ok", "salute", "shush", "wave", "thumbs_up"} <= set(get_args(s.Animation))
+    framebuf = SimpleNamespace(MONO_VLSB=0, FrameBuffer=lambda buf, w, h, mode: buf)
+    now = [0]
+    monkeypatch.setattr(time, "ticks_ms", lambda: now[0], raising=False)
+    monkeypatch.setattr(time, "ticks_diff", lambda end, start: end - start, raising=False)
+    monkeypatch.setitem(sys.modules, "framebuf", framebuf)
+    monkeypatch.setitem(sys.modules, "taffy_catalog", catalog)
+    firmware = ROOT / "firmware_esp32"
+    player = runpy.run_path(str(firmware / "taffy_face.py"))["TaffyFace"]
+    path = firmware / "taffy_frames.bin"
+    packed = path.read_bytes()
+    assert len(packed) == 13 * 16 * 1024
+    face = player(path)
+    screen = SimpleNamespace(blit=lambda buf, x, y: displayed.append(bytes(buf)))
+    try:
+        for name, _, count, _, _ in catalog.EXPRESSIONS:
+            face.set(name)
+            holds = catalog.FRAME_TIMES[name]
+            elapsed = 3 * sum(holds)
+            for i, hold in enumerate(holds):
+                displayed = []
+                face.sync(elapsed)
+                assert face.blit(screen) and face.frame == i
+                offset = (catalog.start_of(name) + i) * 1024
+                assert displayed[0] == packed[offset:offset + 1024]
+                now[0] += hold - 1
+                assert face.blit(screen) and face.frame == i
+                now[0] += 1
+                assert face.blit(screen) and face.frame == (i + 1) % count
+                elapsed += hold
+    finally:
+        face._fh.close()

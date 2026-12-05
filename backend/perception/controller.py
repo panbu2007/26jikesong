@@ -10,7 +10,7 @@ from .. import schemas as s
 from ..config import Settings
 from .fast_vision import FastVision, VisionSample
 from .gesture_reflex import GestureReflex, HeldGesture
-from .scene_gate import GestureName, RemoteVision, SceneMotion, SceneResult
+from .scene_gate import MIN_SCENE_CONFIDENCE, GestureName, RemoteVision, SceneMotion, SceneResult
 
 if TYPE_CHECKING:
     from ..core.state_machine import StateMachine
@@ -129,7 +129,7 @@ class VisionController:
             if hit.action == "PAUSE_MUTE":
                 self.machine.play(False)
             else:
-                self.machine.next()
+                self.machine.skip()
             self.machine.log("FAST_BRAIN", f"无声手势 · {hit.label} → {hit.action}")
         if self.live:
             if sample.preview:
@@ -170,8 +170,11 @@ class VisionController:
             if not self.live or self.camera.generation != generation or self.scene_job is not asyncio.current_task():
                 return
             if isinstance(result, SceneResult):
-                self.machine.candidate(result.activity, from_camera=True)
-                self.state.vlm_status = "ready"
+                if result.confidence >= MIN_SCENE_CONFIDENCE:
+                    self.machine.candidate(result.activity, from_camera=True)
+                    self.state.vlm_status = "ready"
+                else:
+                    self.state.vlm_status = "low_confidence"
                 self.machine.log("SLOW_BRAIN", f"{source}抽帧 · {result.activity.value} {result.confidence:.0%}")
             else:
                 self.state.vlm_status = "unavailable"

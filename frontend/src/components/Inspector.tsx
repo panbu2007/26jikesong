@@ -7,6 +7,7 @@ import {
   Fingerprint,
   FlaskConical,
   Moon,
+  Monitor,
   Play,
   Sun,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import {
 } from "../contracts";
 import VoiceInput from "./VoiceInput";
 import type { WebAudioEngine } from "../audio/WebAudioEngine";
+import { taffyClips } from "./TaffyFrames";
 
 const scripts = [
   "以后看书给我放邓紫棋", "现在临时放首晴天", "人声太吵换成纯器乐", "背景叠一层窗外雨声",
@@ -94,16 +96,40 @@ export function EventFeed({
   );
 }
 
-const shortNames = ["学习", "游戏", "办公", "休息", "无人"];
-export function Injection({
-  state,
-  inject,
-  online,
-}: {
+interface ControlProps {
   state: Snapshot;
   inject: (value: Mock) => void;
   online: boolean;
-}) {
+}
+
+export function TaffyControls({ state, inject, online }: ControlProps) {
+  const locked = state.oled_state.privacy_lock;
+  return (
+    <section className="panel">
+      <header className="panel-head"><h2><Monitor />OLED 塔菲模式</h2></header>
+      <fieldset className="taffy-controls" disabled={!online}>
+        <div className="segment taffy-modes" role="group" aria-label="塔菲显示模式">
+          <button aria-pressed={!state.taffy_companion_mode}
+            onClick={() => inject({ taffy_companion_mode: false })}>事件高光 · 2.4s</button>
+          <button aria-pressed={state.taffy_companion_mode}
+            onClick={() => inject({ taffy_companion_mode: true })}>常驻陪伴</button>
+        </div>
+        <fieldset className="taffy-previews" disabled={locked}>
+          <legend>{locked ? "隐私锁定 · 嘘" : "表情预览"}</legend>
+          <div className="taffy-grid">
+            {Array.from(taffyClips, ([name, clip]) => (
+              <button key={name} aria-pressed={state.oled_state.taffy === name}
+                onClick={() => inject({ taffy: name })}>{clip.label}</button>
+            ))}
+          </div>
+        </fieldset>
+      </fieldset>
+    </section>
+  );
+}
+
+const shortNames = ["学习", "游戏", "办公", "休息", "无人"];
+export function Injection({ state, inject, online }: ControlProps) {
   const [open, setOpen] = useState(true);
   const [candidate, setCandidate] = useState(false);
   const [cue, setCue] = useState<Cue>("SYNAPSE_WINK");

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { Oled } from "../contracts";
 import { bitmapTitle, loadDisplayFont } from "./BitmapTitle";
+import { decodeTaffy, frameAt, loadTaffyFrames, taffyClips } from "./TaffyFrames";
 
 const INK = "#d7f9d5",
   BLACK = "#0a110e";
@@ -100,7 +101,11 @@ export default function OledPreview({ state, revision }: { state: Oled; revision
   const canvas = useRef<HTMLCanvasElement>(null);
   const current = useRef(state);
   const started = useRef(0);
+  const faceStarted = useRef(0);
   useEffect(() => {
+    if (state.taffy_elapsed_ms != null || current.current.taffy !== state.taffy) {
+      faceStarted.current = performance.now() - (state.taffy_elapsed_ms ?? 0);
+    }
     current.current = state;
   }, [state]);
   useEffect(() => {
@@ -115,13 +120,29 @@ export default function OledPreview({ state, revision }: { state: Oled; revision
       labelAge = 0,
       label = "";
     let font: DataView | undefined, strip: HTMLCanvasElement | undefined;
+    const image = ctx.createImageData(128, 64);
+    let frames: Uint8Array | undefined, lastFrame = -1, retry = 0, mounted = true;
+    const load = () => void loadTaffyFrames().then(bytes => { frames = bytes; }).catch(() => {
+      if (mounted) retry = window.setTimeout(load, 2000);
+    });
+    load();
     void loadDisplayFont()
       .then((data) => {
         font = data;
       })
       .catch(() => {});
     const render = (time: number) => {
-      if (time - last >= 40) {
+      const face = current.current.taffy;
+      const clip = face && face !== "none" ? taffyClips.get(face) : undefined;
+      if (clip && frames) {
+        const index = frameAt(clip, time - faceStarted.current);
+        if (index !== lastFrame) {
+          decodeTaffy(frames, index, image);
+          ctx.putImageData(image, 0, 0);
+          lastFrame = index;
+        }
+      } else if (lastFrame !== -1 || time - last >= 40) {
+        lastFrame = -1;
         const text = current.current.toast || current.current.title || "灵犀声场";
         if (label !== text || (font && !strip)) {
           labelAge = time;
@@ -134,7 +155,11 @@ export default function OledPreview({ state, revision }: { state: Oled; revision
       handle = requestAnimationFrame(render);
     };
     handle = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(handle);
+    return () => {
+      mounted = false;
+      clearTimeout(retry);
+      cancelAnimationFrame(handle);
+    };
   }, []);
   return (
     <div className="oled-housing">
@@ -146,7 +171,7 @@ export default function OledPreview({ state, revision }: { state: Oled; revision
         ref={canvas}
         width="128"
         height="64"
-        aria-label={"OLED 镜像 · " + state.mood + " · " + state.title}
+        aria-label={"OLED 镜像 · " + (state.taffy && state.taffy !== "none" ? taffyClips.get(state.taffy)?.label : state.mood) + " · " + state.title}
       />
     </div>
   );

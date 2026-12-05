@@ -1,6 +1,6 @@
 import fontUrl from "../../../firmware_esp32/vendor/unifont-14-12917-16.v3.bmf?url";
 
-// The OFL font is the only shared binary asset. This renderer draws the same 16px glyphs as the board.
+// This renderer draws the same 16px glyphs as the board.
 let source: Promise<DataView> | undefined;
 export function loadDisplayFont() {
   source ??= fetch(fontUrl)

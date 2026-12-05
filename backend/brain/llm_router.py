@@ -12,6 +12,7 @@ from pydantic import Field, model_validator
 
 from .. import schemas as s
 from ..config import Settings
+from .chat_gateway import chat_object
 
 MAX_SAFE_INTEGER = 2**53 - 1  # Counters travel through JavaScript numbers in state snapshots.
 
@@ -256,14 +257,9 @@ class LlmRouter:
         if self.remote_enabled:
             try:
                 async with asyncio.timeout(6), httpx.AsyncClient(timeout=6, transport=self.transport) as client:
-                    response = await client.post(self.settings.LLM_API_BASE.rstrip("/") + "/chat/completions",
-                        headers={"Authorization": "Bearer " + self.settings.LLM_API_KEY.get_secret_value()},
-                        json={"model": self.settings.LLM_MODEL, "temperature": 0,
-                              "response_format": {"type": "json_object"},
-                              "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}]})
-                    response.raise_for_status()
-                    content = response.json()["choices"][0]["message"]["content"]
-                    decision = RouteDecision.model_validate_json(content)
+                    obj = await chat_object(client, self.settings, self.settings.LLM_MODEL, [
+                        {"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}])
+                    decision = RouteDecision.model_validate(obj)
                     normalized = re.sub(r"\s+", "", normalize("NFKC", text))
                     if BOUNDARY.search(normalized) and not NAMED_REQUEST.match(normalized):
                         return RouteDecision(intent=Intent.OUT_OF_SCOPE)

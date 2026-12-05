@@ -21,8 +21,12 @@ class SerialBridge:
     def candidates(self) -> list[str]:
         if self.requested.upper() != "AUTO":
             return [self.requested]
-        usb_vendors = {0x303A, 0x10C4, 0x1A86, 0x0403}
-        return sorted(p.device for p in list_ports.comports() if p.vid in usb_vendors)
+        # Bluetooth SPP ports (including localized Windows descriptions) have no USB VID.
+        usb_ports = (p for p in list_ports.comports() if p.vid is not None)
+        esp_vendors = {0x303A, 0x10C4, 0x1A86, 0x0403}
+        ordered = sorted(usb_ports, key=lambda p: (
+            (p.vid, p.pid) != (0x1A86, 0x55D3), p.vid not in esp_vendors, p.device))
+        return [p.device for p in ordered]
 
     @staticmethod
     def offline_telemetry() -> Esp32Telemetry:

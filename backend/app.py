@@ -92,7 +92,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         netease.schedule_sync()
         if hardware:
             tasks.append(asyncio.create_task(bridge.run(
-                machine.on_serial, machine.disconnected, lambda: (machine.oled_revision, machine.state.oled_state))))
+                machine.on_serial, machine.disconnected, machine.oled_output)))
         try:
             yield
         finally:
@@ -120,7 +120,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
 
     @app.get("/api/state", response_model=s.SystemStateSnapshot)
     async def state():
-        return app.state.machine.state
+        return app.state.machine.current_snapshot()
 
     @app.get("/api/camera/stream")
     async def camera_stream():
@@ -173,7 +173,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         queue = asyncio.Queue(maxsize=96)
         # Register and seed synchronously so no live transition can slip past the handshake.
         hub.clients.add(queue)
-        queue.put_nowait(s.SnapshotMessage(payload=machine.state).model_dump_json(by_alias=True))
+        queue.put_nowait(s.SnapshotMessage(payload=machine.current_snapshot()).model_dump_json(by_alias=True))
         for item in hub.logs:
             queue.put_nowait(item)
 

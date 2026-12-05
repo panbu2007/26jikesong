@@ -5,7 +5,7 @@ import { type Mock } from "./contracts";
 import Perception from "./components/Perception";
 import SynapseGraph from "./components/SynapseGraph";
 import Player from "./components/Player";
-import { EventFeed, Injection } from "./components/Inspector";
+import { EventFeed, Injection, TaffyControls } from "./components/Inspector";
 
 function LocalClock() {
   const [now, setNow] = useState(new Date());
@@ -151,7 +151,10 @@ export default function App() {
             </div>
             <aside className="column">
               <EventFeed logs={logs} submit={submit} online={online} state={state} engine={engine} />
-              <Injection state={state} inject={inject} online={online} />
+              <div className="column">
+                <TaffyControls state={state} inject={inject} online={online} />
+                <Injection state={state} inject={inject} online={online} />
+              </div>
             </aside>
           </div>
         ) : (

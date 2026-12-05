@@ -35,6 +35,9 @@ export const cues = {
 } as const;
 export type Cue = keyof typeof cues;
 export type Mood = "DEFAULT" | "HAPPY" | "TIRED" | "CURIOUS" | "FROZEN";
+export type Animation = "none" | "wink" | "confused" | "laugh" | "salute" | "ok" | "wave" | "shush" | "thumbs_up";
+export type TaffyExpression = "none" | "idle" | "smile" | "angry" | "cry" | "pout" | "surprise" |
+  "love" | "dizzy" | "wink" | "shy" | "ok" | "salute" | "shush";
 export type Spectrum = [number, number, number, number, number, number];
 export type Tap = "none" | "single_tap" | "double_tap";
 export type Brain = "FAST_BRAIN" | "SLOW_BRAIN";
@@ -54,7 +57,9 @@ export interface Telemetry {
 export interface Oled {
   oled_cue: Cue;
   mood: Mood;
-  one_shot_anim: "none" | "wink" | "confused" | "laugh";
+  one_shot_anim: Animation;
+  taffy: TaffyExpression;
+  taffy_elapsed_ms: number;
   rain_overlay: boolean;
   privacy_lock: boolean;
   spectrum: Spectrum;
@@ -171,6 +176,7 @@ export interface Snapshot {
   focus_remaining_s: number | null;
   oled_state: Oled;
   oled_revision: number;
+  taffy_companion_mode: boolean;
   library_revision: number;
 }
 export interface Mock {
@@ -184,6 +190,8 @@ export interface Mock {
   tap_action?: Tap;
   oled_cue?: Cue;
   mood?: Mood;
+  taffy?: TaffyExpression;
+  taffy_companion_mode?: boolean;
   gesture?: "record" | "trigger";
 }
 export interface Log {

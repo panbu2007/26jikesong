@@ -1074,6 +1074,41 @@ select {
   flex: 1;
   padding: 3px 2px;
 }
+.taffy-controls {
+  padding: 0 15px 14px;
+}
+.taffy-modes {
+  display: flex;
+}
+.taffy-modes button {
+  flex: 1;
+  min-height: 28px;
+}
+.taffy-previews {
+  margin-top: 10px;
+}
+.taffy-previews legend {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.taffy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(36px, 1fr));
+  gap: 4px;
+}
+.taffy-grid button {
+  min-height: 26px;
+  border: 1px solid #374036;
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.taffy-grid button[aria-pressed="true"] {
+  background: #35412e;
+  border-color: #687d55;
+  color: var(--lime);
+}
 .control-row {
   min-height: 36px;
   border-bottom: 1px solid #323a32;

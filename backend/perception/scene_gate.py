@@ -7,11 +7,13 @@ import httpx
 import numpy as np
 from pydantic import Field
 
+from ..brain.chat_gateway import chat_object
 from ..config import Settings
 from ..schemas import Activity, Contract, Fraction, TransitionMode
 
 DWELL_SECONDS = {TransitionMode.DEMO_MODE: 3.5, TransitionMode.PROD_MODE: 35.0}
 COOLDOWN_SECONDS = {TransitionMode.DEMO_MODE: 4.0, TransitionMode.PROD_MODE: 15.0}
+MIN_SCENE_CONFIDENCE = 0.65
 
 
 class SceneResult(Contract):
@@ -47,20 +49,18 @@ class RemoteVision:
         if not self.enabled:
             return None
         prompt = ('给画面中的手势起简短中文名。只输出 JSON {"label":"手势名"}。' if naming else
-                  '识别桌面活动：看书 STUDY、握手柄 GAMING、敲键盘 CODING、靠椅休息 RELAX、无人 EMPTY。'
+                  '只判断镜头正前方、距离最近的桌面主座位。聚焦主用户的双手、手中道具和姿态。'
+                  '翻书或执笔书写选 STUDY，握持游戏手柄选 GAMING，双手敲键盘选 CODING，'
+                  '后仰靠椅放松选 RELAX。主座位无人时始终选 EMPTY，即使背景中有人。'
+                  '忽略远处展厅中站立、围观或走动的路人。主用户或道具看不清时降低置信度。'
                   '只输出一个 JSON 对象，含 activity 枚举及 0 到 1 的数值 confidence。')
         try:
             jpg = frame if isinstance(frame, bytes) else await asyncio.to_thread(jpeg_bytes, frame)
             uri = "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")
             async with asyncio.timeout(8), httpx.AsyncClient(timeout=8, transport=self.transport) as client:
-                res = await client.post(self.settings.LLM_API_BASE.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": "Bearer " + self.settings.LLM_API_KEY.get_secret_value()},
-                    json={"model": self.settings.VLM_MODEL, "temperature": 0,
-                          "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": [
-                              {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": uri}}]}]})
-                res.raise_for_status()
-                content = res.json()["choices"][0]["message"]["content"]
-                return (GestureName if naming else SceneResult).model_validate_json(content)
+                obj = await chat_object(client, self.settings, self.settings.VLM_MODEL, [{"role": "user", "content": [
+                    {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": uri}}]}])
+                return (GestureName if naming else SceneResult).model_validate(obj)
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, KeyError, IndexError, TypeError, cv2.error):
             return None
 

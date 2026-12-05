@@ -44,6 +44,13 @@ class TaffyFace:
             start += count
         return False
 
+    def sync(self, elapsed_ms):
+        """Anchor the next blit to the host playhead, including after a serial reconnect."""
+        self.frame = 0
+        self.interval = self._times[0]
+        self._acc = max(0, elapsed_ms) % self._period
+        self._last = time.ticks_ms()
+
     def _advance(self):
         now = time.ticks_ms()
         dt = time.ticks_diff(now, self._last)

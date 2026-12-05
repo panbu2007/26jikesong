@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { cues, type ClientMessage, type Snapshot } from "../contracts";
 import OledPreview from "./OledPreview";
+import { taffyClips } from "./TaffyFrames";
 
 const hand = [
   [114, 128],
@@ -55,6 +56,7 @@ interface Props {
 const vlmStatus: Record<string, string> = {
   no_key: "未配置视觉 API", idle: "等待事件", analyzing: "识别中", ready: "已识别",
   cooldown: "抽帧冷却中", waiting: "等待画面稳定", locked: "隐私锁定", unavailable: "识别暂不可用",
+  low_confidence: "置信度偏低 · 已忽略",
 };
 
 function CameraView({ state, online, send }: Props) {
@@ -143,6 +145,7 @@ function CameraView({ state, online, send }: Props) {
 
 export default function Perception({ state, online, send }: Props) {
   const e = state.esp32;
+  const face = state.oled_state.taffy;
   const lightLabel = e.light_level === "DARK" ? "暗光" : "明亮";
   const tapLabel = e.tap_action === "double_tap" ? "双击" : e.tap_action === "single_tap" ? "单击" : "";
   return (
@@ -162,7 +165,7 @@ export default function Perception({ state, online, send }: Props) {
             <i className="dot green" />
             {cues[state.oled_state.oled_cue]}
           </span>
-          <b className="mono">{state.oled_state.mood}</b>
+          <b className="mono">{face && face !== "none" ? taffyClips.get(face)?.label : state.oled_state.mood}</b>
         </div>
       </section>
       <section className="panel telemetry">
@@ -174,18 +177,16 @@ export default function Perception({ state, online, send }: Props) {
           <span className="micro mono">{online ? (state.serial_connected ? "SERIAL" : "MOCK") : "等待遥测"}</span>
         </header>
         <div className="metrics">
-          {e.dist_cm != null && (
-            <div>
-              <label>
-                <Ruler />
-                入座距离
-              </label>
-              <strong>
-                {e.dist_cm.toFixed(1)}
-                <small>cm</small>
-              </strong>
-            </div>
-          )}
+          <div>
+            <label>
+              <Ruler />
+              入座距离
+            </label>
+            <strong>
+              {e.dist_cm == null ? "—" : e.dist_cm.toFixed(1)}
+              <small>{e.dist_cm == null ? "未接入" : "cm"}</small>
+            </strong>
+          </div>
           <div title="原始 ADC 范围 0–4095，归一化光强范围 0–1000">
             <label>
               <Sun />

@@ -25,6 +25,11 @@ CUES: dict[s.OledCue, tuple[s.Mood, s.Animation]] = {
     "SHUSH_LOCK": ("FROZEN", "none"), "FOCUS_TIMER": ("DEFAULT", "none"),
     "BOUNDARY_CONFUSED": ("CURIOUS", "confused"),
 }
+TAFFY_HIGHLIGHT_SECONDS = 2.4
+CUE_FACES: dict[s.OledCue, s.TaffyExpression] = {
+    "WAKE_GAZE": "surprise", "TUNE_HAPPY": "smile", "SYNAPSE_WINK": "wink",
+    "FOCUS_TIMER": "salute", "BOUNDARY_CONFUSED": "dizzy",
+}
 
 
 class StateMachine:
@@ -52,6 +57,7 @@ class StateMachine:
         self.state.current_track = self.context_track(profile)
         self.state.oled_state.title = library.title(profile, self.state.current_track)
         self.oled_revision = 0
+        self.taffy_started_at = self.taffy_until = 0.0
         self.anim_until = self.tap_until = self.listened = 0.0
         self.started_at: float | None = None
         self.play_requested = False
@@ -66,8 +72,18 @@ class StateMachine:
         if profile == "SILENCE":
             self.cue("SHUSH_LOCK")
 
+    def oled_output(self) -> tuple[int, s.OledStatePayload]:
+        oled = self.state.oled_state
+        if oled.taffy != "none":
+            elapsed = int((monotonic() - self.taffy_started_at) * 1000)
+            oled = oled.model_copy(update={"taffy_elapsed_ms": elapsed})
+        return self.oled_revision, oled
+
+    def current_snapshot(self) -> s.SystemStateSnapshot:
+        return self.state.model_copy(update={"oled_state": self.oled_output()[1]})
+
     def snapshot(self) -> None:
-        self.emit(s.SnapshotMessage(payload=self.state))
+        self.emit(s.SnapshotMessage(payload=self.current_snapshot()))
 
     def log(self, brain: s.Brain, message: str) -> None:
         self.emit(s.BrainLog(payload=s.BrainLogPayload(
@@ -77,7 +93,43 @@ class StateMachine:
     def audio(self, command, **fields) -> None:
         self.emit(s.AudioCommand(payload=s.AudioCommandPayload(command=command, **fields)))
 
-    def cue(self, name: s.OledCue, toast: str = "") -> None:
+    def oled_changed(self) -> None:
+        self.oled_revision += 1
+        self.state.oled_revision = self.oled_revision
+
+    def companion_face(self) -> s.TaffyExpression:
+        state = self.state
+        if not state.taffy_companion_mode:
+            return "none"
+        if not state.playing:
+            return "idle"
+        if state.light_level == s.LightLevel.DARK:
+            return "shy"
+        if self.track_edge and any(e.origin == "explicit_override" and
+                                   (e.from_activity, e.light, e.to) == self.track_edge for e in state.synapses):
+            return "love"
+        profile = next((p for p in self.library.library.profiles if p.id == state.current_profile), None)
+        return "smile" if profile and profile.energy >= 0.7 else "wink"
+
+    def update_taffy(self, highlight: s.TaffyExpression = "none") -> bool:
+        oled = self.state.oled_state
+        now = monotonic()
+        if oled.privacy_lock:
+            face, self.taffy_until = "shush", 0.0
+        elif highlight != "none":
+            oled.taffy, self.taffy_started_at = highlight, now
+            self.taffy_until = now + TAFFY_HIGHLIGHT_SECONDS
+            return True
+        elif now < self.taffy_until:
+            return False
+        else:
+            face, self.taffy_until = self.companion_face(), 0.0
+        if face == oled.taffy:
+            return False
+        oled.taffy, self.taffy_started_at = face, now
+        return True
+
+    def cue(self, name: s.OledCue, toast: str = "", *, taffy: s.TaffyExpression | None = None) -> None:
         oled = self.state.oled_state
         locked = self.paused_privately or self.state.current_profile == "SILENCE" or name == "SHUSH_LOCK"
         changed = locked != oled.privacy_lock
@@ -90,8 +142,8 @@ class StateMachine:
             self.vision.refresh()
         oled.rain_overlay = self.state.rain_enabled or name == "AMBIENT_RAIN"
         oled.toast = toast
-        self.oled_revision += 1
-        self.state.oled_revision = self.oled_revision
+        self.update_taffy(taffy if taffy is not None else CUE_FACES.get(name, "none"))
+        self.oled_changed()
         self.anim_until = monotonic() + 1.0
 
     def sync_memory(self) -> None:
@@ -105,8 +157,7 @@ class StateMachine:
 
     def save_prefs(self) -> None:
         self.state.oled_state.save_prefs = self.memory.prefs_summary(self.state.esp32.vol)
-        self.oled_revision += 1
-        self.state.oled_revision = self.oled_revision
+        self.oled_changed()
 
     def bind_track_edge(self) -> None:
         state = self.state
@@ -150,8 +201,7 @@ class StateMachine:
             elif not state.playing:
                 state.current_track = track
                 state.oled_state.title = self.library.title(state.current_profile, track)
-                self.oled_revision += 1
-                state.oled_revision = self.oled_revision
+                self.oled_changed()
         self.snapshot()
         return library
 
@@ -172,7 +222,8 @@ class StateMachine:
                     self.choose_context(force=True, immediate=True)
             self.snapshot()
 
-    def select(self, target: s.SoundTarget, track: s.Track | None, *, queue: bool = False) -> None:
+    def select(self, target: s.SoundTarget, track: s.Track | None, *, queue: bool = False,
+               taffy: s.TaffyExpression = "none") -> None:
         state = self.state
         if queue:
             state.next_track_profile, state.next_track = target, track
@@ -195,7 +246,7 @@ class StateMachine:
             self.cue("SHUSH_LOCK")
             self.audio("PAUSE_MUTE", profile=target, duration_s=0.25)
         else:
-            self.cue("TUNE_HAPPY")
+            self.cue("TUNE_HAPPY", taffy=taffy)
             self.audio("CROSSFADE_TO", profile=target, track=track)
             self.remember_playback()
 
@@ -268,6 +319,7 @@ class StateMachine:
     def next(self, feedback: float = 0) -> None:
         state = self.state
         working = state.working_memory
+        early_penalty = False
         if working.active:
             remaining = working.expires_after_tracks - 1
             if remaining > 0 and working.override_profile:
@@ -282,11 +334,15 @@ class StateMachine:
             self.sync_memory()
             self.log("SLOW_BRAIN", "临时点播结束 · 恢复当前情景偏好")
         elif feedback:
-            self.reinforce(feedback)
+            early_penalty = self.reinforce(feedback) and feedback < 0
         target = self.memory.target(state.activity, state.light_level)
         track = (state.next_track if state.next_track_profile == target
                  else self.context_track(target, state.current_track))
-        self.select(target, track)
+        self.select(target, track, taffy="pout" if early_penalty else "none")
+
+    def skip(self, elapsed_s: float | None = None) -> None:
+        elapsed = self.elapsed() if elapsed_s is None else elapsed_s
+        self.next(-0.12 if elapsed < 15 else 0)
 
     def encoder_feedback(self, before: int, after: int) -> None:
         now = monotonic()
@@ -302,7 +358,7 @@ class StateMachine:
         if action == "single_tap":
             self.play(not self.state.playing)
         elif action == "double_tap":
-            self.next(-0.12 if self.elapsed() < 15 else 0)
+            self.skip()
             self.log("FAST_BRAIN", "触摸双击 · 下一首")
 
     def telemetry(self, data: s.Esp32Telemetry, port: str | None) -> None:
@@ -327,10 +383,13 @@ class StateMachine:
             state.encoder_press_revision += 1
             self.cue("WAKE_GAZE")
         elif data.event == "ATTENTION_SPIKE":
-            self.cue("WAKE_GAZE" if data.presence else "IDLE_BREATH")
+            if data.presence is not None:
+                self.cue("WAKE_GAZE" if data.presence else "IDLE_BREATH")
             self.vision.request_scene("ESP32 注意力")
         if old_light != data.light_level:
             self.choose_context()
+            if self.update_taffy():
+                self.oled_changed()
 
     def on_serial(self, data: s.Esp32Telemetry, port: str) -> None:
         state, raw = self.state, data.vol
@@ -380,7 +439,7 @@ class StateMachine:
             item = GestureReflex.record_mock()
             self.memory.store_reflex(item)
             self.sync_memory()
-            self.cue("SYNAPSE_WINK")
+            self.cue("SYNAPSE_WINK", taffy="ok")
         elif data.gesture == "trigger":
             if GestureReflex.matches_mock(state.reflexes, state.gaze_active):
                 self.play(False)
@@ -388,10 +447,17 @@ class StateMachine:
                 self.log("FAST_BRAIN", "手势未触发 · 需先录制且开启正脸注视")
         if data.oled_cue:
             if data.oled_cue == "SHUSH_LOCK":
-                self.paused_privately = True
-            self.cue(data.oled_cue)
+                self.play(False)
+            else:
+                self.cue(data.oled_cue)
         if data.mood:
             state.oled_state.mood = data.mood
+        if data.taffy_companion_mode is not None:
+            state.taffy_companion_mode = data.taffy_companion_mode
+        if data.taffy == "none":
+            self.taffy_until = 0.0
+        if self.update_taffy(data.taffy or "none"):
+            self.oled_changed()
         detail = " · ".join(f"{k}={v}" for k, v in data.model_dump(exclude_none=True, mode="json").items())
         self.log("FAST_BRAIN", "虚拟注入 · " + detail)
 
@@ -402,7 +468,7 @@ class StateMachine:
         self.sync_memory()
         self.play_requested = True
         self.paused_privately = False
-        self.select(profile, track)
+        self.select(profile, track, taffy="smile")
 
     def focus(self, decision: RouteDecision) -> None:
         state = self.state
@@ -458,7 +524,7 @@ class StateMachine:
                 self.choose_context(force=was_temporary or play_custom, immediate=play_custom)
             self.save_prefs()
             cue = "SHUSH_LOCK" if applies and state.current_profile == "SILENCE" else "SYNAPSE_WINK"
-            self.cue(cue, decision.reply_tts)
+            self.cue(cue, decision.reply_tts, taffy="love")
             self.log("SLOW_BRAIN", f"长期偏好 · {scene} × {decision.light} → {decision.custom_query or decision.profile}")
         elif intent == Intent.ONE_SHOT_PLAY:
             preferred = decision.profile or state.current_profile
@@ -503,7 +569,7 @@ class StateMachine:
             self.cue("TUNE_HAPPY", decision.reply_tts)
         elif intent == Intent.PLAYBACK_CONTROL:
             if decision.action == "NEXT":
-                self.next(-0.12 if self.elapsed() < 15 else 0)
+                self.skip()
             elif decision.action in ("VOLUME_UP", "VOLUME_DOWN"):
                 volume = max(0, min(100, state.esp32.vol + (10 if decision.action == "VOLUME_UP" else -10)))
                 state.esp32 = state.esp32.model_copy(update={"vol": volume})
@@ -548,7 +614,7 @@ class StateMachine:
                 learned = self.vision.learn(pairing, "PAUSE_MUTE" if decision.action == "PAUSE" else "NEXT_TRACK", text)
             self.apply_route(decision, context, tracks)
             if learned:
-                self.cue("SYNAPSE_WINK", learned.label)
+                self.cue("SYNAPSE_WINK", learned.label, taffy="ok")
                 if pairing.gesture.crop is not None:
                     self.vision.name_gesture(learned.id, pairing.gesture.crop)
             self.log("SLOW_BRAIN", f"{decision.intent.value} · {text}")
@@ -588,8 +654,10 @@ class StateMachine:
             if data.event == "TRACK_FINISHED" and not self.state.playing:
                 self.snapshot()
                 return
-            feedback = 0.05 if data.event == "TRACK_FINISHED" else (-0.12 if data.elapsed_s < 15 else 0)
-            self.next(feedback)
+            if data.event == "TRACK_FINISHED":
+                self.next(0.05)
+            else:
+                self.skip(data.elapsed_s)
             self.log("FAST_BRAIN", f"播放器事件 · {data.event}")
         elif isinstance(message, s.UserUtterance):
             await self.utterance(data.text.strip())
@@ -631,5 +699,8 @@ class StateMachine:
         if self.tap_until and monotonic() >= self.tap_until:
             state.esp32.tap_action = "none"
             self.tap_until, dirty = 0, True
+        if self.update_taffy():
+            self.oled_changed()
+            dirty = True
         if dirty:
             self.snapshot()
