@@ -24,3 +24,32 @@
 主循环用同一个 USB REPL 串口，115200 波特，按 LF 分帧。板端约 10 Hz 采样环境，每 500 ms 发送一次完整心跳。环境状态变化和交互事件即时发送。主机约 12 Hz 下发 OLED 状态，单次动画按事件触发。中文曲名用 uFont 的 BMFont 从 `/vendor/unifont-14-12917-16.v3.bmf` 按需读字，渲染后缓存像素并滚动显示。
 
 在网页注入 `SYNAPSE_WINK` 或 `AMBIENT_RAIN` 可检查下行。在板上旋动编码器或双击可检查上行。返回 Thonny 自检前，请先在启动服务的 PowerShell 按 Ctrl+C 释放串口。
+
+## 塔菲表情
+
+128×64 单色逐帧表情，脸铺满屏幕。像素给眼睛、眉毛、嘴、泪和怒纹；头顶只留一小节额发。
+
+| 名字 | 输入 |
+| --- | --- |
+| 平静 | `idle` / `平静` |
+| 笑 | `smile` / `笑` |
+| 生气 | `angry` / `生气` |
+| 哭 | `cry` / `哭` |
+| 委屈 | `pout` / `委屈` |
+| 惊讶 | `surprise` / `惊讶` |
+| 喜欢 | `love` / `喜欢` |
+| 晕 | `dizzy` / `晕` |
+| 眨眼 | `wink` / `眨眼` |
+| 害羞 | `shy` / `害羞` |
+
+帧数据在 `taffy_frames.bin`：按 `taffy_catalog.py` 的顺序拼接，每帧 1024 字节，128×64，`MONO_VLSB`（每字节的 bit0 是该页最上一行）。电脑上重画：
+
+```bash
+python3 firmware_esp32/tools/gen_taffy_frames.py
+```
+
+预览打开 `firmware_esp32/preview/index.html`。
+
+上板：把 `taffy_catalog.py`、`taffy_face.py`、`taffy_frames.bin`、`taffy_demo.py` 传到设备根目录（显示驱动仍用原来的 `oled_composer.py` 和 `vendor/`）。Thonny 打开 `taffy_demo.py` 按 F5。默认每 2.8 秒换一种表情。在 Shell 里输入上表的中文或英文就停在那一帧动画上，输入 `循环` 恢复轮播。
+
+主程序跑着时，也可以往串口发一行带 `oled_cue` 的 JSON，例如 `{"oled_cue":"IDLE_BREATH","taffy":"cry"}`。`taffy` 为 `none` 时回到原来的眼神和底栏。主机如果每帧都下发状态且不带 `taffy` 字段，板子会保持上一次的表情。
