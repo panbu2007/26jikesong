@@ -33,6 +33,9 @@ export class WebAudioEngine {
   private feedbackSounding = false;
   private quietMonitor?: AbortController;
   private conversation = false;
+  private keepAliveOsc?: OscillatorNode;
+  private keepAliveGain?: GainNode;
+  private keepAliveTimer = 0;
   onFinished: (seconds: number) => void = () => {};
   onNotice: (text: string) => void = () => {};
 
@@ -60,8 +63,31 @@ export class WebAudioEngine {
       this.master.gain.value = 0.38;
       this.music.connect(this.master);
       this.master.connect(this.analyser).connect(this.ctx.destination);
+      this.startBluetoothKeepAlive();
     }
     await this.ctx.resume();
+  }
+
+  /** Sub-audible 22Hz carrier bypassing analyser: keeps Bluetooth A2DP awake across 30-min idle windows without affecting spectrum. */
+  private startBluetoothKeepAlive() {
+    if (!this.ctx || this.keepAliveOsc) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 22;
+    gain.gain.value = 0.0006;
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start();
+    this.keepAliveOsc = osc;
+    this.keepAliveGain = gain;
+    this.keepAliveTimer = window.setInterval(() => {
+      if (!this.ctx || this.ctx.state !== "running" || this.sounding || !this.keepAliveGain) return;
+      const now = this.ctx.currentTime;
+      this.keepAliveGain.gain.cancelScheduledValues(now);
+      this.keepAliveGain.gain.setValueAtTime(0.0006, now);
+      this.keepAliveGain.gain.linearRampToValueAtTime(0.0025, now + 0.2);
+      this.keepAliveGain.gain.linearRampToValueAtTime(0.0006, now + 0.45);
+    }, 600_000);
   }
 
   private channel(bus: AudioNode): Voice {
@@ -503,12 +529,16 @@ export class WebAudioEngine {
 
   dispose() {
     clearTimeout(this.auditionTimeout);
+    clearInterval(this.keepAliveTimer);
     this.feedback?.abort();
     this.quietMonitor?.abort();
     this.active?.voice.stop();
     this.pending?.voice.stop();
     this.ambient?.stop();
     this.audition?.stop();
+    this.keepAliveOsc?.stop();
+    this.keepAliveOsc?.disconnect();
+    this.keepAliveGain?.disconnect();
     void this.ctx?.close();
   }
 }

@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """
-SynapBox (灵犀声场) — 参数化 3D 打印外壳生成器 (适配拓竹 Bambu Lab H2D)
-========================================================================
-特点：
-1. 全部 6 个零件均采用「平贴热床免支撑 (Zero-Support DFAM)」几何设计，直接拖入 Bambu Studio 即可高速切片。
-2. 抽拉槽式可秒换前脸面板 (04_front_faceplate.stl，仅需 ~14 分钟单独打印)，现场拿到任意尺寸屏幕改一行参数秒级重出。
-3. 专为带屏幕夹支架的 USB 免驱摄像头 (实测 81 × 48 × 47 mm) 定制双悬臂 45° 免支撑托架。
-4. 上下双舱同轴 Ø24mm 中心过线孔 + ±38° 物理硬限位弧槽，兼容 SG90 微转头与固定锁销双模式，杜绝绞断排线。
+SynapBox (灵犀声场) — 参数化 3D 打印外壳生成器 v2 (阶梯声学控制台版 · 适配拓竹 Bambu Lab H2D)
+========================================================================================
+专为实领硬件与顶置发声圆形蓝牙音箱定制：
+1. 【前声场 · 100% 零遮挡】前部 sculpted 圆润声学托盘稳卡 Ø80.4→Ø63.9×60.8mm 顶部出声蓝牙音箱，
+   底盘正中留 Ø52mm 倒角盲按大圆孔（侧面留充电线避让口），随手拎起或抬角盲按 1 秒开机，零拆机！
+2. 【后暗仓 · 分离式敞口理线】音箱后方视觉盲区形成 116.4×70.4×60.8mm 敞口电控仓，内置独立的
+   170 孔面包板 (47×35mm) 卡位 + ESP32-S3-N16R8 横向带插头通道 + 摄像头余线盘绕区与防拉扯柱，
+   双手从正上方轻松插线，背后仅干净穿出 2 根 USB 线（无需 USB Hub）。
+3. 【上感官塔 · 零干涉秒换前脸】默认适配实领 2.42 寸 7 针 SPI OLED 大屏 + 绿联 81×48×47mm 摄像头；
+   摄像头 45° 免支撑托架后移避让，确保 2.42 寸大屏 PCB 与 7 针杜邦插头 100% 零碰撞。
+4. 【顶盖细节优化】控制元件后置避开摄像头头体，编码器安装孔背面局部减薄至 2.0mm 确保 M7 螺母轻松锁紧。
+5. 【全套 5 件 100% 平贴 Z=0 免支撑】直接拖入 Bambu Studio 关闭支撑即可高速开打！
 
 用法：
-  python generate_enclosure.py                  # 使用默认配置生成全套 STL + 交互式 3D 预览网页
-  python generate_enclosure.py --screen oled_242 # 明天现场抢到 2.42 寸 OLED 时一键重出前脸面板
+  python generate_enclosure.py                  # 默认生成 2.42 寸 OLED 版全套 STL + 交互式 3D 预览网页
+  python generate_enclosure.py --screen oled_154 # 若需切换其他屏幕尺寸可一键重出 04 黑色前脸
 """
 
 from __future__ import annotations
@@ -24,55 +29,67 @@ import manifold3d as m3d
 import numpy as np
 import trimesh
 
-# 高精度圆弧细分，确保 R16 大圆角与旋钮滚花打印出来丝滑无棱角
+# 高精度圆弧细分，确保 R16 大圆角、圆形声学底座与旋钮滚花打印出来丝滑无棱角
 m3d.set_circular_segments(64)
 
 # ==============================================================================
 # 🔧 现场可一键微调的核心参数区 (单位：毫米 mm)
 # ==============================================================================
 CONFIG = {
-    # 1. 整体箱体外部轮廓 (大圆角博朗风方柱)
-    "OUTER_W": 122.0,          # 左右总宽 X
-    "BASE_D": 116.0,           # 下舱前后总深 Y
-    "BASE_H": 74.0,            # 下舱主体高度 Z (不含顶部 10mm 缩进灯环颈台)
-    "NECK_H": 10.0,            # 腰线灯环缩进颈台高度
-    "HEAD_D": 112.0,           # 上舱前后总深 Y
-    "HEAD_H": 94.0,            # 上舱高度 Z
-    "CORNER_R": 16.0,          # 四周圆角半径
+    # 1. 整体阶梯控制台轮廓参数
+    "OUTER_W": 122.0,          # 后立塔左右总宽 X
+    "TOWER_D": 76.0,           # 后立塔前后总深 Y (纤薄紧凑，内净深 70.4mm)
+    "BASE_H": 64.0,            # 下层电控暗仓高度 Z (与 3.2mm 底板 + 60.8mm 音箱顶面严格齐平！)
+    "HEAD_H": 110.0,           # 上层感官立塔高度 Z
+    "CORNER_R": 16.0,          # 立塔四周博朗风大圆角半径
     "WALL": 2.8,               # 主箱体壁厚
-    "CLEARANCE": 0.35,         # 3D 打印装配间隙公差 (适配拓竹 H2D 0.4mm 喷嘴)
+    "CLEARANCE": 0.35,         # 3D 打印装配公差 (适配拓竹 H2D 0.4mm 喷嘴)
 
-    # 2. 自带 USB 免驱摄像头尺寸 (已按实测含支架 81 × 48 × 47 mm 设定，自动留装配余量)
-    "CAM_W": 81.0,             # 绿联 2K 摄像头上部横条总宽
-    "CAM_CLIP_W": 44.5,        # 绿联底部折叠支架实宽 (~43-44mm，需内伸托架承托！)
-    "CAM_CLIP_H": 19.5,        # 底部折叠支架+转轴颈高
+    # 2. 顶部出声圆台蓝牙音箱参数 (实测：底 Ø80.4mm, 顶 Ø63.9mm, 高 60.8mm, 底部按键)
+    "SPK_BOT_DIA": 80.4,       # 音箱底部圆直径
+    "SPK_TOP_DIA": 63.9,       # 音箱顶部圆直径
+    "SPK_H": 60.8,             # 音箱总高
+    "SPK_RADIAL_CLR": 0.65,    # 音箱底座单边顺滑余量 (内径 Ø81.7mm，稳固不晃且单手 1 秒可拎起)
+    "SPK_CRADLE_H": 15.2,      # 前声学托盘总高 (底板 3.2mm + 12.0mm 包覆深碗)
+    "SPK_BTN_HOLE_DIA": 52.0,  # 底部直按开机键镂空大圆孔直径 (留 14.2mm 宽环形承重边)
+    "SPK_CENTER_Y": -41.5,     # 音箱圆心相对立塔前脸 (Y=0) 的前移坐标
+
+    # 3. 分离式电控仓硬件尺寸 (170孔面包板 + ESP32-S3 分开摆放)
+    "BB170_W": 47.5,           # 170 孔迷你面包板长 (含公差预留至 50.0mm 卡槽)
+    "BB170_D": 35.5,           # 170 孔迷你面包板宽 (含燕尾凸起预留至 38.0mm 卡槽)
+    "BB170_H": 10.5,           # 面包板厚度
+    "ESP32_W": 65.0,           # ESP32-S3-N16R8 核心板长 (横向平放，右侧留足 40mm 插 Type-C 头)
+    "ESP32_D": 28.0,           # ESP32-S3-N16R8 核心板宽
+
+    # 4. 自带 USB 免驱摄像头尺寸 (绿联 2K 含折叠夹实测 81 × 48 × 47 mm)
+    "CAM_W": 81.0,             # 上部摄像头横条总宽
+    "CAM_CLIP_W": 44.5,        # 下部折叠支架实宽
+    "CAM_CLIP_H": 19.5,        # 下部折叠支架+转轴颈高
     "CAM_D": 48.0,             # 折叠支架前后深度
-    "CAM_H": 47.0,             # 摄像头含折叠支架总高
+    "CAM_HEAD_D": 26.0,        # 上部镜头头体前后厚度 (后方留出近 40mm 竖井供顶盖编码器走线)
+    "CAM_H": 47.0,             # 摄像头含支架总高
     "CAM_CLEARANCE": 1.2,      # 摄像头仓单边余量
-    "CAM_LENS_OFFSET_X": 0.0,  # 绿联镜头严格水平居中
-    "CAM_LENS_FROM_TOP": 13.8, # 绿联镜头中心距顶边约 13.8mm (27.5mm 头高正中)
-    "CAM_DUAL_MIC_SPAN": 58.0, # 绿联正面左右双降噪麦拾音孔间距 (±29mm)
-    "CAM_VISOR_W": 34.0,       # 遮住机身文字 Logo、仅精巧露出中央镜头环的视窗宽
-    "CAM_VISOR_H": 22.0,       # 镜头视窗高
+    "CAM_LENS_OFFSET_X": 0.0,  # 镜头水平偏移
+    "CAM_LENS_FROM_TOP": 13.8, # 镜头中心距顶边距离
+    "CAM_DUAL_MIC_SPAN": 58.0, # 正面左右双降噪麦间距 (±29mm)
+    "CAM_VISOR_W": 34.0,       # 跑道圆镜头视窗宽
+    "CAM_VISOR_H": 22.0,       # 跑道圆镜头视窗高
 
-    # 3. 屏幕预设型号 (明天 09:30 领到屏幕后按实际型号切换)
-    "SCREEN_PRESET": "oled_154",
+    # 5. 屏幕预设型号 (默认已锁定实领的 2.42 寸 7 针 SPI OLED 大屏)
+    "SCREEN_PRESET": "oled_242",
 
-    # 4. 标准传感器开孔参数 (已按观点跃迁物料清单核准)
-    "ULTRASONIC_DIA": 16.6,    # HC-SR04 超声波双圆孔径 (标准 16.0mm + 0.6mm 余量)
-    "ULTRASONIC_PITCH": 26.0,  # HC-SR04 双探头中心距
-    "MIC_PORT_DIA": 4.0,       # 高感度声音模块拾音孔径
-    "ENCODER_SHAFT_DIA": 7.5,  # KY-040 旋转编码器安装孔径
-    "TOUCH_WIN_DIA": 12.0,     # KY-036 金属接触式触摸模块裸露触窗直径
-    "LDR_PORT_DIA": 5.4,       # 光敏电阻采光孔径
+    # 6. 顶盖交互模块开孔参数 (已去掉超声波与独立声音传感器)
+    "ENCODER_SHAFT_DIA": 7.5,  # KY-040 旋转编码器 M7 螺纹轴孔径
+    "TOUCH_WIN_DIA": 12.0,     # KY-036 金属触摸模块触窗直径
+    "LDR_PORT_DIA": 5.4,       # 光敏电阻模块采光孔径
 }
 
 SCREEN_PRESETS = {
-    "oled_154":  {"name": "1.54寸 OLED 屏",       "win_w": 38.0, "win_h": 21.0, "pcb_w": 43.5, "pcb_h": 41.0},
-    "oled_242":  {"name": "2.42寸 OLED 屏",       "win_w": 58.0, "win_h": 30.0, "pcb_w": 73.0, "pcb_h": 44.0},
-    "ips_190":   {"name": "1.9寸 IPS+ESP32一体板", "win_w": 44.0, "win_h": 23.0, "pcb_w": 62.0, "pcb_h": 34.0},
-    "ips_350":   {"name": "3.5寸 IPS 触摸一体板",  "win_w": 75.0, "win_h": 50.0, "pcb_w": 92.0, "pcb_h": 60.0},
-    "minimal":   {"name": "无屏幕极简盲盒前脸",    "win_w": 0.0,  "win_h": 0.0,  "pcb_w": 0.0,  "pcb_h": 0.0},
+    "oled_242": {"name": "2.42寸 OLED 屏 (7针SPI)", "win_w": 58.0, "win_h": 29.5, "pcb_w": 73.0, "pcb_h": 44.5},
+    "oled_154": {"name": "1.54寸 OLED 屏",          "win_w": 38.0, "win_h": 21.0, "pcb_w": 43.5, "pcb_h": 41.0},
+    "ips_190":  {"name": "1.9寸 IPS+ESP32一体板",    "win_w": 44.0, "win_h": 23.0, "pcb_w": 62.0, "pcb_h": 34.0},
+    "ips_350":  {"name": "3.5寸 IPS 触摸一体板",     "win_w": 75.0, "win_h": 50.0, "pcb_w": 92.0, "pcb_h": 60.0},
+    "minimal":  {"name": "无屏幕极简盲盒前脸",       "win_w": 0.0,  "win_h": 0.0,  "pcb_w": 0.0,  "pcb_h": 0.0},
 }
 
 
@@ -97,9 +114,9 @@ def rounded_rect_cs(w: float, d: float, r: float) -> m3d.CrossSection:
     return m3d.CrossSection([pts])
 
 
-def rounded_box_z(w: float, d: float, h: float, r: float, z0: float = 0.0) -> m3d.Manifold:
-    """生成底面在 z0、高度为 h 的圆角柱体"""
-    return rounded_rect_cs(w, d, r).extrude(h).translate((0.0, 0.0, z0))
+def rounded_box_z(w: float, d: float, h: float, r: float, z0: float = 0.0, x: float = 0.0, y: float = 0.0) -> m3d.Manifold:
+    """生成 XY 居中于 (x, y)、底面在 z0、高度为 h 的圆角柱体"""
+    return rounded_rect_cs(w, d, r).extrude(h).translate((x, y, z0))
 
 
 def box_centered_xy(w: float, d: float, h: float, x: float = 0.0, y: float = 0.0, z0: float = 0.0) -> m3d.Manifold:
@@ -115,295 +132,374 @@ def cyl_z(dia: float, h: float, x: float = 0.0, y: float = 0.0, z0: float = 0.0,
 
 
 def cyl_y(dia: float, length: float, x: float = 0.0, y0: float = 0.0, z: float = 0.0) -> m3d.Manifold:
-    """生成沿 +Y 方向延伸 (从 y0 到 y0+length)、中心在 (x, z) 的水平圆柱 (适合前后面板打孔)"""
+    """生成沿 +Y 方向延伸 (从 y0 到 y0+length)、中心在 (x, z) 的水平圆柱"""
     r = dia / 2.0
-    # 默认沿 +Z 拉伸，绕 X 轴旋转 -90° 变为沿 +Y 方向
     return m3d.Manifold.cylinder(length, r, r, 64, False).rotate((-90.0, 0.0, 0.0)).translate((x, y0, z))
 
 
+def cyl_x(dia: float, length: float, x0: float = 0.0, y: float = 0.0, z: float = 0.0) -> m3d.Manifold:
+    """生成沿 +X 方向延伸 (从 x0 到 x0+length)、中心在 (y, z) 的水平圆柱"""
+    r = dia / 2.0
+    return m3d.Manifold.cylinder(length, r, r, 64, False).rotate((0.0, 90.0, 0.0)).translate((x0, y, z))
+
+
 def stadium_slot_y(w: float, h: float, length: float, x: float = 0.0, y0: float = 0.0, z: float = 0.0) -> m3d.Manifold:
-    """生成沿 +Y 方向贯穿的跑道圆/竖向格栅孔 (零水平悬空)"""
+    """生成沿 +Y 方向贯穿的跑道圆孔"""
     r = min(w, h) / 2.0 - 0.05
     cs = rounded_rect_cs(w, h, r)
     return cs.extrude(length).rotate((-90.0, 0.0, 0.0)).translate((x, y0, z))
 
 
-def arc_sector_z(r_inner: float, r_outer: float, deg_start: float, deg_end: float, h: float, z0: float = 0.0) -> m3d.Manifold:
-    """生成圆弧扇环柱体 (用于 ±38° 机械限位槽)"""
-    segs = 32
-    pts = []
-    for i in range(segs + 1):
-        a = math.radians(deg_start + (deg_end - deg_start) * (i / segs))
-        pts.append((r_outer * math.cos(a), r_outer * math.sin(a)))
-    for i in range(segs, -1, -1):
-        a = math.radians(deg_start + (deg_end - deg_start) * (i / segs))
-        pts.append((r_inner * math.cos(a), r_inner * math.sin(a)))
-    return m3d.CrossSection([pts]).extrude(h).translate((0.0, 0.0, z0))
+def stadium_slot_x(d_y: float, h_z: float, length_x: float, x0: float = 0.0, y: float = 0.0, z: float = 0.0) -> m3d.Manifold:
+    """生成沿 +X 方向贯穿的跑道圆孔"""
+    r = min(d_y, h_z) / 2.0 - 0.05
+    cs = rounded_rect_cs(d_y, h_z, r)
+    return cs.extrude(length_x).rotate((90.0, 0.0, 90.0)).translate((x0, y, z))
 
 
 def manifold_to_trimesh(m: m3d.Manifold) -> trimesh.Trimesh:
     mesh_data = m.to_mesh()
     verts = np.array(mesh_data.vert_properties[:, :3], dtype=np.float64)
     faces = np.array(mesh_data.tri_verts, dtype=np.int64)
-    # manifold3d 原生保证严格封闭二维流形，禁用 trimesh 默认阈值顶点合并以防破坏细微交线拓扑
-    tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-    return tm
+    return trimesh.Trimesh(vertices=verts, faces=faces, process=False)
 
 
 # ==============================================================================
-# 各模块零件参数化构建器
+# 各模块零件参数化构建器 (100% 平贴 Z=0 零支撑设计)
 # ==============================================================================
-def build_01_base_cabinet(cfg: dict) -> m3d.Manifold:
+def build_01_console_base(cfg: dict) -> m3d.Manifold:
     """
-    Part 1: 下舱 · 声学与集线基座 (平贴 Z=0 免支撑打印)
-    前向为 -Y，后向为 +Y
+    Part 1: 阶梯声学托座与敞口电控底盘 (白色 PLA · 平贴 Z=0 免支撑)
+    坐标系：后立塔占据 Y = [0, TOWER_D] (中心 Y_t = TOWER_D/2)，前圆台音箱圆心在 (0, SPK_CENTER_Y)
     """
     W = cfg["OUTER_W"]
-    D = cfg["BASE_D"]
-    H = cfg["BASE_H"]
-    NH = cfg["NECK_H"]
+    TD = cfg["TOWER_D"]
+    BH = cfg["BASE_H"]
     R = cfg["CORNER_R"]
     wall = cfg["WALL"]
-    floor_h = 2.8
-    roof_h = 3.2
+    clr = cfg["CLEARANCE"]
+    floor_h = 3.2
+    yt_c = TD / 2.0
 
-    # 1. 外部主体 + 顶部缩进腰线颈台 (Ø96mm)
-    outer = rounded_box_z(W, D, H, R, 0.0)
-    neck_pedestal = cyl_z(96.0, NH, 0.0, 0.0, H)
-    # 灯带贴装凹槽 (颈台外圈留上下 1.2mm 挡边，中间缩进 1.6mm 贴 WS2812B 灯带)
-    led_band_groove = cyl_z(97.0, NH - 2.4, 0.0, 0.0, H + 1.2) - cyl_z(93.2, NH - 2.4, 0.0, 0.0, H + 1.2)
-    # 顶部机械限位立柱 (直径 5.0mm，在 R=33mm, Y=-33mm 处向上凸起 4.0mm，配合上舱底部弧形限位槽实现 ±38° 防绞线硬限位)
-    stop_post = cyl_z(5.0, 4.2, 0.0, -33.0, H + NH)
+    spk_y = cfg["SPK_CENTER_Y"]
+    cradle_h = cfg["SPK_CRADLE_H"]
+    pocket_d = cfg["SPK_BOT_DIA"] + 2.0 * cfg["SPK_RADIAL_CLR"]  # Ø81.7 mm
+    plinth_outer_d = pocket_d + 2.0 * 3.8                        # Ø89.3 mm 稳重圆润外沿
 
-    body = outer + neck_pedestal - led_band_groove + stop_post
+    # 1. 构建一体式阶梯外轮廓：后部立塔箱体 + 前部流线相切圆台声学底座
+    tower_outer = rounded_box_z(W, TD, BH, R, 0.0, 0.0, yt_c)
 
-    # 2. 内部挖空：前声学音箱仓 + 后集线与主控仓 (隔板在 Y = +18mm)
-    inner_cavity = rounded_box_z(W - 2 * wall, D - 2 * wall, H - floor_h - roof_h, R - wall, floor_h)
-    partition_wall = box_centered_xy(W - 2 * wall + 1.0, 2.4, H - floor_h - roof_h, 0.0, 18.0, floor_h)
-    # 隔板底部过线拱门 (顶部尖拱 45° 免支撑，供迷你音箱与超声波排线穿入后仓 Hub)
-    arch_cut = box_centered_xy(28.0, 8.0, 18.0, 0.0, 18.0, floor_h) + cyl_y(28.0, 8.0, 0.0, 14.0, floor_h + 18.0)
-    partition_wall = partition_wall - arch_cut
+    # 前部底座三维流线融合：将 Ø89.3mm 圆台底座 (顶边带 1.2mm 45° 倒角) 与后塔前部直接做三维凸包平滑相切！
+    plinth_cyl_main = cyl_z(plinth_outer_d, cradle_h - 1.2, 0.0, spk_y, 0.0)
+    plinth_cyl_top = cyl_z(plinth_outer_d, 1.2, 0.0, spk_y, cradle_h - 1.2, dia_top=plinth_outer_d - 2.4)
+    plinth_rear_anchor = (
+        rounded_box_z(W, 34.0, cradle_h - 1.2, R, 0.0, 0.0, 17.0)
+        + rounded_box_z(W - 2.4, 34.0 - 2.4, 1.2, R - 1.2, cradle_h - 1.2, 0.0, 17.0)
+    )
+    plinth_outer = (plinth_cyl_main + plinth_cyl_top + plinth_rear_anchor).hull()
 
-    body = body - inner_cavity + partition_wall
+    body = tower_outer + plinth_outer
 
-    # 3. 中心 Ø24mm 过线主通道 (贯穿上顶板与颈台，电线从旋转圆心穿过绝不缠绕)
-    center_conduit = cyl_z(24.0, roof_h + NH + 6.0, 0.0, 0.0, H - roof_h - 1.0)
-    # 固定模式插销盲孔 (X=+33mm, Y=0 处 Ø5.4mm)
-    lock_pin_hole = cyl_z(5.4, roof_h + NH + 2.0, 33.0, 0.0, H - roof_h - 1.0)
-    # SG90 舵机预留安装槽 (Y=+26mm 处 23.4 × 12.6 mm 贯穿顶板，不装舵机时完全藏在内部不影响外观)
-    sg90_slot = box_centered_xy(23.4, 12.6, roof_h + NH + 2.0, 0.0, 26.0, H - roof_h - 1.0)
+    # 2. 挖空后部敞口电控暗仓 (内净 116.4 × 70.4 × 60.8 mm，双手从上方无遮挡接线！)
+    vault_cavity = rounded_box_z(W - 2 * wall, TD - 2 * wall, BH + 2.0, R - wall, floor_h, 0.0, yt_c)
+    body = body - vault_cavity
 
-    body = body - center_conduit - lock_pin_hole - sg90_slot
+    # 3. 挖空前部圆形蓝牙音箱专属卡槽 (圆柱内径 Ø81.7mm 确保 Ø80.4mm 大底顺滑放入，口部微扩导角)
+    spk_pocket = cyl_z(pocket_d, cradle_h, 0.0, spk_y, floor_h)
+    spk_entry_flare = cyl_z(pocket_d, 1.8, 0.0, spk_y, cradle_h - 1.6, dia_top=pocket_d + 2.4)
+    # 底部正中央 Ø52mm 盲按开机大圆孔 + 上下双侧 45° 舒适指肚倒角
+    btn_hole_d = cfg["SPK_BTN_HOLE_DIA"]
+    btn_hole = cyl_z(btn_hole_d, floor_h + 2.0, 0.0, spk_y, -1.0)
+    btn_bot_chamfer = cyl_z(btn_hole_d + 3.6, 1.8, 0.0, spk_y, -0.05, dia_top=btn_hole_d)
+    # 前端底面隐形抬指凹槽 (宽 34mm × 深 10mm × 45° 坡顶，单指轻挑即可抬角盲按底键，零悬空！)
+    front_lift_notch = (
+        cyl_x(5.6, 34.0, -17.0, spk_y - plinth_outer_d / 2.0 + 3.0, 0.0)
+    )
+    # 右侧壁预留音箱充电线 U 型避让口 (宽 13mm，从口部向下开至 Z=4.2mm，边充边用也不挡线)
+    spk_charge_slot = box_centered_xy(20.0, 13.0, cradle_h, pocket_d / 2.0 + 2.0, spk_y, floor_h + 1.0)
 
-    # 4. 正面 (-Y) 下半区：13 道博朗竖向跑道圆透音格栅 (零水平悬空，高速打印无拉丝)
-    y_front = -D / 2.0 - 1.0
-    for i in range(-6, 7):
-        gx = i * 6.6
-        body = body - stadium_slot_y(3.2, 34.0, wall + 3.0, gx, y_front, 26.0)
+    body = body - spk_pocket - spk_entry_flare - btn_hole - btn_bot_chamfer - front_lift_notch - spk_charge_slot
 
-    # 5. 正面 (-Y) 上半区：HC-SR04 超声波双圆孔 (酷似高保真音箱双低音倒相孔) + 高感度声音传感器拾音孔
-    pitch_half = cfg["ULTRASONIC_PITCH"] / 2.0
-    us_z = 57.5
-    body = body - cyl_y(cfg["ULTRASONIC_DIA"], wall + 4.0, -pitch_half, y_front, us_z)
-    body = body - cyl_y(cfg["ULTRASONIC_DIA"], wall + 4.0, +pitch_half, y_front, us_z)
-    body = body - cyl_y(cfg["MIC_PORT_DIA"], wall + 4.0, 38.0, y_front, us_z)
+    # 4. 敞口电控仓内部：分离式硬件限位浅槽 + 双防拉扯理线柱
+    rib_h = 2.2
+    rib_t = 1.8
+    # (a) 前左区：170 孔迷你面包板 (47×35mm) 四角 L 型防滑定位框 (内净 50.0 × 37.6 mm，Y = [3.8, 41.4])
+    bb_in_w, bb_in_d = 50.0, 37.6
+    bb_cx, bb_cy = -27.5, 22.6
+    bb_outer = box_centered_xy(bb_in_w + 2 * rib_t, bb_in_d + 2 * rib_t, rib_h, bb_cx, bb_cy, floor_h)
+    bb_inner = box_centered_xy(bb_in_w, bb_in_d, rib_h + 1.0, bb_cx, bb_cy, floor_h - 0.2)
+    bb_cross_gap = (
+        box_centered_xy(bb_in_w - 14.0, bb_in_d + 2 * rib_t + 2.0, rib_h + 1.0, bb_cx, bb_cy, floor_h - 0.2)
+        + box_centered_xy(bb_in_w + 2 * rib_t + 2.0, bb_in_d - 12.0, rib_h + 1.0, bb_cx, bb_cy, floor_h - 0.2)
+    )
+    bb_cradle = bb_outer - bb_inner - bb_cross_gap
 
-    # 6. 后仓左右两侧竖向散热百叶 + 背部 (+Y) 底部唯一主 USB 线出口 + 防拉扯理线柱
-    for side_x in (-W / 2.0 - 1.0, W / 2.0 - wall - 1.0):
+    # (b) 后中左平直壁区：ESP32-S3-N16R8 横向平放限位挡条 (Y = [43.8, 72.4]，右侧留出 37mm 无遮挡插 Type-C 头！)
+    esp_front_rib = box_centered_xy(60.0, rib_t, rib_h, -11.5, 42.5, floor_h)
+    esp_left_stop = box_centered_xy(rib_t, 16.0, rib_h, -45.5, 58.0, floor_h)
+
+    # (c) 前右盘线区：双 USB 线 (摄像头线 + ESP32 线) 防拉扯绕线柱 (Ø6.2 × 16mm，完全避开 Type-C 直插轴线)
+    post_1 = cyl_z(6.2, 16.0, 24.0, 26.0, floor_h)
+    post_2 = cyl_z(6.2, 16.0, 40.0, 26.0, floor_h)
+
+    body = body + bb_cradle + esp_front_rib + esp_left_stop + post_1 + post_2
+
+    # 5. 背部 (+Y = TD) 右侧底部双 USB 并排出线拱门 (宽 18mm × 高 12.5mm 跑道圆孔) + 左右两侧隐蔽散热竖槽
+    rear_cable_exit = stadium_slot_y(18.0, 12.5, wall + 4.0, 36.0, TD - wall - 1.5, floor_h + 6.2)
+    body = body - rear_cable_exit
+
+    for sx in (-W / 2.0 - 1.5, W / 2.0 - wall - 1.5):
         for k in range(3):
-            body = body - stadium_slot_y(3.0, 28.0, wall + 3.0, 0.0, 26.0 + k * 7.5, 28.0).rotate((0, 0, 90)).translate((0, 0, 0))
-    # 用直接沿 X 打孔做后侧壁散热槽更直观精准：
-    # 重新清理：上面一行不旋转，改为直接用圆角立柱沿 X 切后侧壁
-    body_clean = rounded_box_z(W, D, H, R, 0.0) + neck_pedestal - led_band_groove + stop_post
-    body_clean = body_clean - inner_cavity + partition_wall - center_conduit - lock_pin_hole - sg90_slot
-    for i in range(-6, 7):
-        body_clean = body_clean - stadium_slot_y(3.2, 34.0, wall + 3.0, i * 6.6, y_front, 26.0)
-    body_clean = body_clean - cyl_y(cfg["ULTRASONIC_DIA"], wall + 4.0, -pitch_half, y_front, us_z)
-    body_clean = body_clean - cyl_y(cfg["ULTRASONIC_DIA"], wall + 4.0, +pitch_half, y_front, us_z)
-    body_clean = body_clean - cyl_y(cfg["MIC_PORT_DIA"], wall + 4.0, 38.0, y_front, us_z)
+            body = body - stadium_slot_x(3.0, 24.0, wall + 3.0, sx, 24.0 + k * 9.0, 34.0)
 
-    # 背部 (+Y) 底部单根主 USB 出线孔 (宽 14mm × 高 12mm 跑道拱门，免支撑)
-    rear_cable_exit = stadium_slot_y(14.0, 12.0, wall + 4.0, 0.0, D / 2.0 - wall - 1.0, floor_h + 6.0)
-    body_clean = body_clean - rear_cable_exit
+    # 6. 顶部 (Z = BH) 三向子母对位卡舌 (左、右、后三枚 3.5mm 高定位凸舌，底部通过 hull 生成 45° 内斜托，100% 零悬空！)
+    tongue_t = 2.0
+    tongue_h = 3.5
+    inset = wall + clr  # 3.15 mm
 
-    # 后仓内部双防拉扯理线柱 (直径 6mm，高 16mm，将主 USB 线 S 型绕过即可锁死防拽脱)
-    strain_post_l = cyl_z(6.0, 16.0, -12.0, D / 2.0 - 14.0, floor_h)
-    strain_post_r = cyl_z(6.0, 16.0, +12.0, D / 2.0 - 14.0, floor_h)
-    body_clean = body_clean + strain_post_l + strain_post_r
+    def make_corbel_tab_x(sign_x: float, y_center: float, length_y: float) -> m3d.Manifold:
+        x_tab_center = sign_x * (W / 2.0 - inset - tongue_t / 2.0)
+        x_wall_anchor = sign_x * (W / 2.0 - wall + 0.4)
+        tongue = box_centered_xy(tongue_t, length_y, tongue_h + 0.4, x_tab_center, y_center, BH - 0.4)
+        corbel = (
+            box_centered_xy(0.8, length_y, 0.4, x_wall_anchor, y_center, BH - 3.2)
+            + box_centered_xy(abs(x_wall_anchor - x_tab_center) + tongue_t, length_y, 0.4, (x_wall_anchor + x_tab_center) / 2.0, y_center, BH - 0.4)
+        ).hull()
+        return tongue + corbel
 
-    return body_clean
+    tab_l = make_corbel_tab_x(-1.0, yt_c, 34.0)
+    tab_r = make_corbel_tab_x(+1.0, yt_c, 34.0)
+
+    y_tab_center = TD - inset - tongue_t / 2.0
+    y_wall_anchor = TD - wall + 0.4
+    tab_b = (
+        box_centered_xy(48.0, tongue_t, tongue_h + 0.4, 0.0, y_tab_center, BH - 0.4)
+        + (
+            box_centered_xy(48.0, 0.8, 0.4, 0.0, y_wall_anchor, BH - 3.2)
+            + box_centered_xy(48.0, abs(y_wall_anchor - y_tab_center) + tongue_t, 0.4, 0.0, (y_wall_anchor + y_tab_center) / 2.0, BH - 0.4)
+        ).hull()
+    )
+
+    body = body + tab_l + tab_r + tab_b
+    return body
 
 
-def build_02_led_diffuser_ring(cfg: dict) -> m3d.Manifold:
+def build_02_head_tower(cfg: dict) -> tuple[m3d.Manifold, dict]:
     """
-    Part 2: 腰线 360° 磨砂柔光导光环 (0.85mm 薄壁白色 PLA，套在下舱颈台外圈)
-    """
-    h = cfg["NECK_H"] - 0.4
-    outer_d = 106.0
-    inner_d = outer_d - 2 * 0.85  # 0.85mm 双层薄壁：柔光均匀且结构强韧
-    ring_wall = cyl_z(outer_d, h, 0.0, 0.0, 0.0) - cyl_z(inner_d, h + 1.0, 0.0, 0.0, -0.5)
-    # 底部内沿加一圈 1.2mm 定位止口环 (内径 Ø96.8mm 刚好滑配套在 Ø96.0mm 颈台上)
-    bottom_lip = cyl_z(inner_d + 0.4, 1.6, 0.0, 0.0, 0.0) - cyl_z(96.8, 2.0, 0.0, 0.0, -0.2)
-    return ring_wall + bottom_lip
-
-
-def build_03_head_pod(cfg: dict) -> tuple[m3d.Manifold, dict]:
-    """
-    Part 3: 上舱 · 感官头壳 (平贴 Z=0 免支撑打印)
+    Part 2: 上层感官立塔 (白色 PLA · 平贴 Z=0 免支撑打印)
+    局部坐标：中心在 (0, 0)，前脸为 -TD/2，后背为 +TD/2，底面平贴 Z=0
     内置：
-      - 抽拉式前脸面板 U 型滑槽 (从顶部滑入 04_front_faceplate.stl，零胶水零螺丝)
-      - 专为 81×48×47mm 摄像头设计的左右双 45° 斜撑免支撑托架 + 背部限位挡条
-      - 底部 Ø24mm 中心过线孔 + ±38° 机械限位圆弧盲槽 (平底无悬空！)
+      - 抽拉式前脸滑槽 (兼容 2.42 寸大 OLED PCB 及背部排针 100% 零干涉)
+      - 后移式绿联摄像头 45° 免支撑双托架 + 上下双层防歪斜护翼
+      - 底部三向子母对位盲槽 (45° 尖顶免桥接) + 超大中央过线口
     """
     W = cfg["OUTER_W"]
-    D = cfg["HEAD_D"]
+    D = cfg["TOWER_D"]
     H = cfg["HEAD_H"]
     R = cfg["CORNER_R"]
     wall = cfg["WALL"]
-    floor_h = 5.2  # 加厚底板以容纳 4.4mm 深的 ±38° 限位弧槽而不穿透
+    clr = cfg["CLEARANCE"]
+    floor_h = 3.8
 
     outer = rounded_box_z(W, D, H, R, 0.0)
-    # 内部主腔体挖空 (顶部敞口，由 05_top_lid 盖合)
     cavity = rounded_box_z(W - 2 * wall, D - 2 * wall, H - floor_h + 1.0, R - wall, floor_h)
 
-    # 正面 (-Y) 大视窗切口 + 抽拉式前脸面板滑槽
-    # 面板规格：宽 fp_w = W - 2*wall - 4.0，高 fp_h = H - floor_h - 3.0，厚 2.6mm
-    fp_w = W - 2 * wall - 4.0       # 112.4 mm
-    fp_slot_w = fp_w + 2 * cfg["CLEARANCE"]  # 113.1 mm
-    fp_slot_t = 2.6 + 2 * cfg["CLEARANCE"]   # 3.3 mm 滑槽厚度
-    front_open_w = fp_w - 7.0       # 105.4 mm 正面可视大窗口 (两侧留 3.5mm 滑轨挡边抱死前脸面板)
+    # 1. 正面 (-Y) 抽拉前脸滑槽与可视大窗口 (直通顶部 H，零水平悬空！)
+    fp_w = W - 2 * wall - 4.0                  # 112.4 mm
+    fp_slot_w = fp_w + 2 * clr                 # 113.1 mm
+    fp_slot_t = 2.6 + 2 * clr                  # 3.3 mm
+    front_open_w = fp_w - 7.0                  # 105.4 mm
+    slot_y_center = -D / 2.0 + wall + 1.8      # -33.4 mm
 
-    # 切开正面可视窗口 (从 floor_h + 3.0 直通顶部 H，因此全程竖直向上无任何顶部悬空桥接！)
-    front_cutout = box_centered_xy(front_open_w, wall + 8.0, H, 0.0, -D / 2.0 + wall / 2.0, floor_h + 3.0)
-
-    # 在正面内侧构建左右竖直 U 型抽拉导轨柱
+    front_cutout = box_centered_xy(front_open_w, wall + 8.0, H, 0.0, -D / 2.0 + wall / 2.0, floor_h + 2.8)
     rail_block_l = box_centered_xy(9.0, 7.5, H - floor_h, -(fp_slot_w / 2.0 + 1.0), -D / 2.0 + wall + 3.5, floor_h)
     rail_block_r = box_centered_xy(9.0, 7.5, H - floor_h, +(fp_slot_w / 2.0 + 1.0), -D / 2.0 + wall + 3.5, floor_h)
-    # 底部承托横梁
-    rail_bottom = box_centered_xy(fp_slot_w + 8.0, 7.5, 3.0, 0.0, -D / 2.0 + wall + 3.5, floor_h)
+    rail_bottom = box_centered_xy(fp_slot_w + 8.0, 7.5, 2.8, 0.0, -D / 2.0 + wall + 3.5, floor_h)
+    fp_groove = box_centered_xy(fp_slot_w, fp_slot_t, H + 5.0, 0.0, slot_y_center, floor_h + 1.2)
 
-    # 从导轨中切出面板滑槽 (直通顶口 H，面板从上方顺滑插入到底)
-    slot_y_center = -D / 2.0 + wall + 1.8
-    fp_groove = box_centered_xy(fp_slot_w, fp_slot_t, H + 5.0, 0.0, slot_y_center, floor_h + 1.5)
-
-    # 专为绿联 UGREEN (上宽81mm / 下折叠夹宽~44mm × 深48mm × 总高47mm) 定制的双层防自转 45° 免支撑托架！
-    cam_w_clear = cfg["CAM_W"] + 2 * cfg["CAM_CLEARANCE"]          # 83.4 mm (锁住上部 81mm 镜头头体防水平歪斜)
-    clip_w_clear = cfg["CAM_CLIP_W"] + 2 * cfg["CAM_CLEARANCE"]    # 46.9 mm (锁住下部 ~44mm 折叠底座)
-    cam_d_clear = cfg["CAM_D"] + 2.0                               # 50.0 mm
-    cam_shelf_z = H - 4.0 - cfg["CAM_H"] - 1.5                     # 41.5 mm
+    # 2. 绿联摄像头 (81×48×47mm) 后移避让式 45° 免支撑托架
+    # 关键设计：前脸背面在 Y = -31.75mm；将摄像头前表面设在 y_cam_front = -30.2mm，
+    # 且承重斜托架从 y_shelf_start = -18.5mm 才开始向后延伸至 y_shelf_end = +18.5mm (长 37mm 稳托 48mm 折叠夹)！
+    # 这样在 Y = [-31.75, -18.5] 的整整 13.2mm 景深内，全宽 110mm 完全畅通，2.42 寸大 OLED 滑入与排针 100% 零干涉！
+    cam_w_clear = cfg["CAM_W"] + 2 * cfg["CAM_CLEARANCE"]          # 83.4 mm
+    clip_w_clear = cfg["CAM_CLIP_W"] + 2 * cfg["CAM_CLEARANCE"]    # 46.9 mm
+    cam_shelf_z = 57.0                                             # 下方留足 52mm 净高给 2.42 寸 OLED (PCB高 44.5mm)
+    y_cam_front = slot_y_center + fp_slot_t / 2.0 + 1.5            # -30.25 mm
+    y_cam_back = y_cam_front + cfg["CAM_D"] + 1.5                  # +19.25 mm
+    y_shelf_start = -18.5
+    shelf_len_y = y_cam_back - y_shelf_start                       # 37.75 mm
 
     inner_half_w = (W - 2 * wall) / 2.0                            # 58.2 mm
-    # 托架向内挑出至 X = ±11.5mm，稳稳托住 44mm 宽的绿联折叠底座 (左右各吃住底座 ~11mm！)，中间留 23mm 走线槽
-    ledge_x_inner = 11.5
+    ledge_x_inner = 12.5                                           # 中央留 25.0mm 宽通道供 7 针 OLED 杜邦头直通后仓！
     z_top = cam_shelf_z
-    # 从侧壁/底板按 ≥45° 斜坡向上生长至 z_top，确保 100% 零悬空免支撑！
-    x_slope_root = ledge_x_inner + (z_top - floor_h)               # 11.5 + 36.3 = 47.8 mm (< 58.2mm，斜坡直接生根在底板上，更稳固！)
-    y_cam_start = slot_y_center + fp_slot_t / 2.0 + 0.6
-    ledge_d = cam_d_clear
+    x_slope_root = min(inner_half_w, ledge_x_inner + (z_top - floor_h))  # 58.2 mm (刚好 45° 生根于底板与侧壁交角！)
 
     addons = rail_block_l + rail_block_r + rail_bottom
     for sign in (-1.0, +1.0):
         x_wall = sign * (inner_half_w + 1.5)
         x_root = sign * x_slope_root
         x_tip = sign * ledge_x_inner
-        x_clip_stop = sign * (clip_w_clear / 2.0)   # ±23.45mm 夹紧下部 UGREEN 折叠底座
-        x_head_stop = sign * (cam_w_clear / 2.0)    # ±41.70mm 夹紧上部 81mm 摄像头头体防止万向球头转歪！
-        z_head_guide = z_top + cfg["CAM_CLIP_H"] + 2.0
+        x_clip_stop = sign * (clip_w_clear / 2.0)   # ±23.45 mm 夹紧下部折叠底座
+        x_head_stop = sign * (cam_w_clear / 2.0)    # ±41.70 mm 夹紧上部 81mm 摄像头头体
 
-        # 1) 45° 免支撑实心承重主斜台 (生根于底板与侧壁，顶面在 z_top，内缘到 ±11.5mm)
-        if sign < 0:
-            base_poly = [
-                (x_wall, floor_h - 0.1),
-                (x_root, floor_h - 0.1),
-                (x_tip, z_top - 2.2),
-                (x_tip, z_top),
-                (x_wall, z_top),
-            ]
-        else:
-            base_poly = [
-                (x_wall, z_top),
-                (x_tip, z_top),
-                (x_tip, z_top - 2.2),
-                (x_root, floor_h - 0.1),
-                (x_wall, floor_h - 0.1),
-            ]
+        # (a) 45° 免支撑承重主斜台 (位于 Y = [-18.5, +19.25])
+        base_poly = [
+            (x_wall, floor_h - 0.1),
+            (x_root, floor_h - 0.1),
+            (x_tip, z_top - 2.2),
+            (x_tip, z_top),
+            (x_wall, z_top),
+        ]
+        if sign > 0:
+            base_poly = list(reversed(base_poly))
         shelf_main = (
-            m3d.CrossSection([base_poly], m3d.FillRule.Positive)
-            .extrude(ledge_d)
+            m3d.CrossSection([base_poly], m3d.FillRule.EvenOdd)
+            .extrude(shelf_len_y)
             .rotate((90.0, 0.0, 0.0))
-            .translate((0.0, y_cam_start + ledge_d, 0.0))
+            .translate((0.0, y_shelf_start + shelf_len_y, 0.0))
         )
-        # 2) 下层底座左右限位台阶 (卡住 ~44mm UGREEN 底座，高 14mm)
+
+        # (b) 下层折叠底座左右限位台阶 (高 13mm)
         lower_guide = box_centered_xy(
             abs(x_wall - x_clip_stop),
-            ledge_d,
-            14.0,
+            shelf_len_y,
+            13.0,
             (x_wall + x_clip_stop) / 2.0,
-            y_cam_start + ledge_d / 2.0,
+            y_shelf_start + shelf_len_y / 2.0,
             z_top,
         )
-        # 3) 上层镜头头体左右防歪斜限位护翼 (卡住 81mm 镜头两端，防止球头歪斜！底座带 45° 斜切过渡)
-        upper_guide = box_centered_xy(
-            abs(x_wall - x_head_stop),
-            26.0,  # 仅约束前 26mm 摄像头头体厚度，后方留空给背部橡胶线尾！
-            22.0,
-            (x_wall + x_head_stop) / 2.0,
-            y_cam_start + 13.0,
-            z_head_guide - 8.0,
+
+        # (c) 上层 81mm 摄像头头体防歪斜限位护翼 (位于前部 Y = [-29.0, -6.0]，底带 45° 斜切生根于侧壁，零悬空！)
+        head_guide_z0 = z_top + cfg["CAM_CLIP_H"] - 2.0  # 74.5 mm
+        head_corbel_z0 = head_guide_z0 - abs(inner_half_w - abs(x_head_stop))  # 74.5 - 16.5 = 58.0 mm (> OLED 顶边！)
+        head_poly = [
+            (x_wall, head_corbel_z0),
+            (x_head_stop, head_guide_z0),
+            (x_head_stop, head_guide_z0 + 22.0),
+            (x_wall, head_guide_z0 + 22.0),
+        ]
+        if sign > 0:
+            head_poly = list(reversed(head_poly))
+        upper_guide = (
+            m3d.CrossSection([head_poly], m3d.FillRule.EvenOdd)
+            .extrude(23.0)
+            .rotate((90.0, 0.0, 0.0))
+            .translate((0.0, -29.0 + 23.0, 0.0))
         )
-        # 4) 托架末端后挡止退条 (卡住 48mm 折叠底座尾部，中间避开摄像头尾线)
+
+        # (d) 托架末端后挡止退条 (卡住折叠底座尾部，中间避开摄像头尾线)
         rear_stop = box_centered_xy(
             abs(x_clip_stop - x_tip) + 8.0,
-            4.2,
-            11.0,
+            4.0,
+            10.5,
             sign * (ledge_x_inner + 8.0),
-            y_cam_start + ledge_d + 2.1,
+            y_cam_back + 2.0,
             z_top,
         )
         addons = addons + shelf_main + lower_guide + upper_guide + rear_stop
 
-    # 将全部内部导轨与托架严格约束在圆角外壁内部 1mm 处，确保 R16 外圆角 100% 光滑不露头
     clip_inner = rounded_box_z(W - 2.0, D - 2.0, H - 0.2, R - 1.0, floor_h - 0.2)
     head = (outer - cavity) + (addons ^ clip_inner) - front_cutout - fp_groove
 
-    # 底部接口挖孔：
-    # 1) 中心 Ø24mm 过线孔
-    head = head - cyl_z(24.0, floor_h + 2.0, 0.0, 0.0, -1.0)
-    # 2) ±38° 机械限位圆弧盲槽 (中心在 -Y 侧 -90°，即 -128° 到 -52°，半径 33mm，槽宽 6.0mm，深 4.4mm)
-    arc_stop_groove = arc_sector_z(30.0, 36.0, -128.0, -52.0, 4.4, -0.1)
-    head = head - arc_stop_groove
-    # 3) 固定模式锁销孔 (X=+33mm, Y=0, Ø5.4mm)
-    head = head - cyl_z(5.4, floor_h + 2.0, 33.0, 0.0, -1.0)
+    # 3. 底部中央超大过线通道 (宽 74mm × 深 36mm 圆角大孔，摄像头 USB-A 插头与全部杜邦线畅通无阻)
+    wire_chute = rounded_box_z(74.0, 36.0, floor_h + 2.0, 8.0, -1.0, 0.0, 4.0)
+    head = head - wire_chute
+
+    # 4. 底部三向子母对位插槽 (在 Z=0 底板对应位置开 2.8mm 宽 × 4.0mm 深插槽，并在内壁加 45° 加强护套确保封闭不穿孔)
+    slot_t = 2.0 + 2 * clr + 0.15  # 2.85 mm 槽宽 (滑配 2.0mm 凸舌)
+    slot_d = 3.5 + 0.6             # 4.1 mm 槽深
+    slot_inset_center = W / 2.0 - (wall + clr + 1.0)  # 距离中心 ±56.85 mm
+
+    # 为防止 4.1mm 槽深穿透 3.8mm 底板形成悬空岛，先在槽位上方内壁补一圈带 45° 坡顶的内衬凸台 (高至 Z=7.5mm)
+    boss_l = box_centered_xy(5.2, 38.0, 4.5, -slot_inset_center + 1.2, 0.0, floor_h - 0.2)
+    boss_r = box_centered_xy(5.2, 38.0, 4.5, +slot_inset_center - 1.2, 0.0, floor_h - 0.2)
+    boss_b = box_centered_xy(52.0, 5.2, 4.5, 0.0, D / 2.0 - (wall + clr + 1.0) - 1.2, floor_h - 0.2)
+    head = head + ((boss_l + boss_r + boss_b) ^ rounded_box_z(W - 2.0, D - 2.0, 12.0, R - 1.0, 0.0))
+
+    groove_l = box_centered_xy(slot_t, 35.2, slot_d + 0.5, -slot_inset_center, 0.0, -0.5)
+    groove_r = box_centered_xy(slot_t, 35.2, slot_d + 0.5, +slot_inset_center, 0.0, -0.5)
+    groove_b = box_centered_xy(49.2, slot_t, slot_d + 0.5, 0.0, D / 2.0 - (wall + clr + 1.0), -0.5)
+    head = head - groove_l - groove_r - groove_b
 
     meta = {
         "fp_w": fp_w,
-        "fp_h": H - floor_h - 4.5,  # 顶盖下沿留 3mm 止口
-        "fp_z0": floor_h + 1.5,
-        "cam_shelf_z": cam_shelf_z,
-        "slot_y_center": slot_y_center,
+        "fp_h": H - floor_h - 4.7,      # 101.5 mm (顶盖裙边留足避让)
+        "fp_z0": floor_h + 1.2,         # 5.0 mm
+        "cam_shelf_z": cam_shelf_z,     # 57.0 mm
+        "slot_y_center": slot_y_center, # -33.4 mm
+        "y_cam_front": y_cam_front,     # -30.25 mm
     }
     return head, meta
 
 
+def build_03_top_lid(cfg: dict) -> m3d.Manifold:
+    """
+    Part 3: 顶盖交互面板 (白色 PLA · 顶面朝下平贴 Z=0 倒置免支撑打印)
+    关键工程细节：
+      1. 全部 3 个模块 (旋钮编码器、金属触摸、光敏电阻) 布置在后半区 Y_local = +15..+19mm，
+         组装后正处于摄像头头体后方的 39mm 空旷竖井正上方，杜邦排针垂直向下直通暗仓，绝不顶摄像头！
+      2. 编码器安装位背面做 Ø22mm 沉孔局部减薄至 2.0mm 壁厚，确保 KY-040 短螺纹也能稳稳锁上 M7 螺母！
+    """
+    W = cfg["OUTER_W"]
+    D = cfg["TOWER_D"]
+    R = cfg["CORNER_R"]
+    wall = cfg["WALL"]
+    clr = cfg["CLEARANCE"]
+    lid_t = 3.2
+    lip_h = 3.2
+
+    top_plate = rounded_box_z(W, D, lid_t, R, 0.0)
+    lip_outer = rounded_box_z(W - 2 * (wall + clr), D - 2 * (wall + clr), lip_h, R - wall - clr, lid_t)
+    lip_inner = rounded_box_z(W - 2 * (wall + clr + 2.2), D - 2 * (wall + clr + 2.2), lip_h + 1.0, R - wall - clr - 2.2, lid_t - 0.2)
+    # 前侧裙边留出抽拉前脸面板避让口
+    front_relief = box_centered_xy(W, 12.0, lip_h + 1.0, 0.0, -D / 2.0 + wall + 4.0, lid_t - 0.1)
+
+    lid = top_plate + (lip_outer - lip_inner - front_relief)
+
+    # 倒置建模：绕 Y 轴翻转 180° 组装后 X 反号、Y 不变：
+    # 组装后右侧 (+X = +33, Y = +15) 对应倒置时 x_inv = -33, y = +15 (旋转编码器)
+    # 组装后左侧 (-X = -33, Y = +15) 对应倒置时 x_inv = +33, y = +15 (金属触摸)
+    # 组装后后中 ( X =   0, Y = +18) 对应倒置时 x_inv =   0, y = +18 (光敏电阻)
+    knob_x_inv = -33.0
+    touch_x_inv = +33.0
+    ctrl_y = +15.0
+    ldr_y = +18.0
+
+    # 1. KY-040 旋转编码器孔 (Ø7.5mm) + 背面 Ø22mm 沉台局部减薄至 2.0mm 厚度方便拧螺母
+    encoder_hole = cyl_z(cfg["ENCODER_SHAFT_DIA"], lid_t + lip_h + 2.0, knob_x_inv, ctrl_y, -1.0)
+    encoder_thin_pocket = cyl_z(22.0, lid_t + lip_h, knob_x_inv, ctrl_y, 2.0)
+    lid = lid - encoder_hole - encoder_thin_pocket
+
+    # 2. 金属触摸模块孔 (顶面 Z=0 微凹 Ø22mm 盲操触感环 + 中心 Ø12mm 触窗 + 背面定位浅环)
+    tactile_dish = cyl_z(22.0, 0.6, touch_x_inv, ctrl_y, -0.05) - cyl_z(18.5, 0.7, touch_x_inv, ctrl_y, -0.1)
+    touch_hole = cyl_z(cfg["TOUCH_WIN_DIA"], lid_t + lip_h + 2.0, touch_x_inv, ctrl_y, -1.0)
+    touch_collar = cyl_z(17.6, 2.0, touch_x_inv, ctrl_y, lid_t) - cyl_z(14.0, 2.4, touch_x_inv, ctrl_y, lid_t - 0.1)
+    lid = lid - tactile_dish - touch_hole + touch_collar
+
+    # 3. 光敏电阻采光孔 (Ø5.4mm + 背面锥形聚光导套)
+    ldr_hole = cyl_z(cfg["LDR_PORT_DIA"], lid_t + lip_h + 2.0, 0.0, ldr_y, -1.0)
+    ldr_collar = cyl_z(10.0, 2.0, 0.0, ldr_y, lid_t) - cyl_z(6.2, 2.4, 0.0, ldr_y, lid_t - 0.1)
+    lid = lid - ldr_hole + ldr_collar
+
+    return lid
+
+
 def build_04_front_faceplate(cfg: dict, head_meta: dict) -> m3d.Manifold:
     """
-    Part 4: 一体黑可秒换前脸面板 (正面朝下平贴 Z=0 打印，PEI 纹理面朝外质感极佳，约 14 分钟打完)
+    Part 4: 一体黑可秒换抽拉前脸面板 (黑色 PLA · 正面朝下平贴 Z=0 打印，PEI 磨砂纹理朝外，~14 分钟快打)
     """
     fp_w = head_meta["fp_w"]
     fp_h = head_meta["fp_h"]
     fp_t = 2.6
 
-    # 平躺在 XY 平面：X 为左右宽，Y 为面板上下高 (-fp_h/2 为底边，+fp_h/2 为顶边)
     plate = box_centered_xy(fp_w, fp_h, fp_t, 0.0, 0.0, 0.0)
 
-    # 计算摄像头镜头中心在面板局部坐标 Y 中的位置：
-    # 摄像头底面在 cam_shelf_z，摄像头总高 CAM_H，镜头中心距摄像头顶部 CAM_LENS_FROM_TOP
+    # 1. 上半区：跑道圆摄像头镜头视窗 + 绿联自带左右双降噪麦克风拾音孔 (±29mm)
     lens_world_z = head_meta["cam_shelf_z"] + cfg["CAM_H"] - cfg["CAM_LENS_FROM_TOP"]
     fp_center_world_z = head_meta["fp_z0"] + fp_h / 2.0
     lens_local_y = lens_world_z - fp_center_world_z
     lens_local_x = cfg["CAM_LENS_OFFSET_X"]
 
-    # 1. 上半区：跑道圆摄像头镜头视窗 + 绿联自带左右双降噪麦克风直通拾音孔 (±29mm)
     vw, vh = cfg["CAM_VISOR_W"], cfg["CAM_VISOR_H"]
     visor_hole = rounded_rect_cs(vw, vh, vh / 2.0 - 0.1).extrude(fp_t + 2.0).translate((lens_local_x, lens_local_y, -1.0))
     mic_span_half = cfg["CAM_DUAL_MIC_SPAN"] / 2.0
@@ -411,112 +507,51 @@ def build_04_front_faceplate(cfg: dict, head_meta: dict) -> m3d.Manifold:
     mic_r = cyl_z(4.2, fp_t + 2.0, lens_local_x + mic_span_half, lens_local_y, -1.0)
     plate = plate - visor_hole - mic_l - mic_r
 
-    # 2. 下半区：屏幕视窗 (根据 SCREEN_PRESET 自动开窗 + 背面定位边框)
+    # 2. 下半区：2.42 寸 OLED 视窗 + 背面四角 L 型定位限位框 (上下正中留出 28mm 缺口避让 7 针排针焊点！)
     preset = SCREEN_PRESETS[cfg["SCREEN_PRESET"]]
     if preset["win_w"] > 0 and preset["win_h"] > 0:
-        # 放置在面板下半区居中位置
         bottom_zone_top = (head_meta["cam_shelf_z"] - 2.0) - fp_center_world_z
-        bottom_zone_bot = -fp_h / 2.0 + 4.0
+        bottom_zone_bot = -fp_h / 2.0 + 3.0
         scr_y = (bottom_zone_top + bottom_zone_bot) / 2.0
-        scr_hole = rounded_rect_cs(preset["win_w"], preset["win_h"], 2.5).extrude(fp_t + 2.0).translate((0.0, scr_y, -1.0))
+        scr_hole = rounded_rect_cs(preset["win_w"], preset["win_h"], 2.2).extrude(fp_t + 2.0).translate((0.0, scr_y, -1.0))
         plate = plate - scr_hole
 
-        # 背面 (Z = fp_t 向上长 2.2mm) 打印一圈 PCB 定位限位框，方便拿胶带一贴即正！
-        outer_frame = rounded_rect_cs(preset["pcb_w"] + 3.2, preset["pcb_h"] + 3.2, 2.0).extrude(2.2).translate((0.0, scr_y, fp_t))
-        inner_frame = rounded_rect_cs(preset["pcb_w"] + 0.6, preset["pcb_h"] + 0.6, 1.0).extrude(2.6).translate((0.0, scr_y, fp_t - 0.1))
-        plate = plate + (outer_frame - inner_frame)
+        outer_frame = rounded_rect_cs(preset["pcb_w"] + 3.6, preset["pcb_h"] + 3.6, 2.0).extrude(2.2).translate((0.0, scr_y, fp_t))
+        inner_frame = rounded_rect_cs(preset["pcb_w"] + 0.8, preset["pcb_h"] + 0.8, 1.0).extrude(2.6).translate((0.0, scr_y, fp_t - 0.1))
+        # 上下长边中间开 28mm 宽避让口，兼容排针焊在上沿或下沿的任意 7 针 OLED 版本
+        pin_relief = box_centered_xy(28.0, preset["pcb_h"] + 6.0, 2.8, 0.0, scr_y, fp_t - 0.1)
+        plate = plate + (outer_frame - inner_frame - pin_relief)
 
     return plate
 
 
-def build_05_top_lid(cfg: dict) -> m3d.Manifold:
+def build_05_control_knob(cfg: dict) -> m3d.Manifold:
     """
-    Part 5: 顶盖交互面板 (倒置平贴 Z=0 打印：顶面朝下在 Z=0，内卡扣裙边朝上，100% 免支撑)
-    注意：因顶面朝下倒置打印，X 左右镜像需对应正确：组装翻正后右侧 (+X) 为旋钮，左侧 (-X) 为触摸！
-    """
-    W = cfg["OUTER_W"]
-    D = cfg["HEAD_D"]
-    R = cfg["CORNER_R"]
-    wall = cfg["WALL"]
-    clr = cfg["CLEARANCE"]
-    lid_t = 3.0
-    lip_h = 3.2
-
-    top_plate = rounded_box_z(W, D, lid_t, R, 0.0)
-    # 内侧阻尼定位裙边 (插入上舱内腔)
-    lip_outer = rounded_box_z(W - 2 * (wall + clr), D - 2 * (wall + clr), lip_h, R - wall - clr, lid_t)
-    lip_inner = rounded_box_z(W - 2 * (wall + clr + 2.2), D - 2 * (wall + clr + 2.2), lip_h + 1.0, R - wall - clr - 2.2, lid_t - 0.2)
-    # 裙边前侧留出抽拉前脸面板的避让缺口
-    front_relief = box_centered_xy(W, 12.0, lip_h + 1.0, 0.0, -D / 2.0 + wall + 4.0, lid_t - 0.1)
-
-    lid = top_plate + (lip_outer - lip_inner - front_relief)
-
-    # 倒置打印时绕 Y 轴翻正后 X 会反号，故倒置建模时：
-    # 翻正后的右侧 (+X=+30, 前侧 Y=-20) 对应倒置时的 X=-30, Y=-20
-    knob_x_inv = -30.0
-    touch_x_inv = +30.0
-    front_ctrl_y = -20.0
-
-    # 1. KY-040 旋转编码器孔 (Ø7.5mm)
-    lid = lid - cyl_z(cfg["ENCODER_SHAFT_DIA"], lid_t + lip_h + 2.0, knob_x_inv, front_ctrl_y, -1.0)
-
-    # 2. KY-036 金属接触式触摸模块孔 (顶面 Z=0..0.6mm 微凹 Ø22mm 盲操触感环 + 中心 Ø12mm 直触圆窗)
-    tactile_dish = cyl_z(22.0, 0.6, touch_x_inv, front_ctrl_y, -0.05) - cyl_z(18.5, 0.7, touch_x_inv, front_ctrl_y, -0.1)
-    touch_hole = cyl_z(cfg["TOUCH_WIN_DIA"], lid_t + lip_h + 2.0, touch_x_inv, front_ctrl_y, -1.0)
-    lid = lid - tactile_dish - touch_hole
-
-    # 3. 后方居中光敏电阻采光孔 (Ø5.4mm)
-    lid = lid - cyl_z(cfg["LDR_PORT_DIA"], lid_t + lip_h + 2.0, 0.0, 26.0, -1.0)
-
-    return lid
-
-
-def build_06_knob_and_lockpin(cfg: dict) -> m3d.Manifold:
-    """
-    Part 6: 博朗风 36 齿防滑滚花大旋钮帽 (Ø30×15mm，适配 6mm D型/梅花轴) + 免舵机脖颈固定插销
-    建议用现场 PLA Silk (丝绸银 / 丝绸金) 打印，仅需 12 分钟！
+    Part 5: 博朗风 36 齿防滑滚花大旋钮帽 (Ø30×15mm，适配 6mm D 型/梅花轴)
+    顶面朝下平贴 Z=0 倒置打印，100% 零支撑，建议用 PLA Silk 丝绸银/金打印 (~10 分钟)！
     """
     knob_d = 30.0
     knob_h = 15.0
-    body = cyl_z(knob_d, knob_h - 1.5, 0.0, 0.0, 0.0) + cyl_z(knob_d, 1.5, 0.0, 0.0, knob_h - 1.5, dia_top=knob_d - 2.4)
-
-    # 外圈 36 道竖向防滑滚花槽
-    for i in range(36):
-        ang = 2 * math.pi * i / 36
-        gx = (knob_d / 2.0) * math.cos(ang)
-        gy = (knob_d / 2.0) * math.sin(ang)
-        body = body - cyl_z(1.3, knob_h - 2.0, gx, gy, 0.8)
-
-    # 顶面博朗风音量刻度指示凹槽
-    body = body - box_centered_xy(2.0, 9.0, 1.0, 0.0, -knob_d / 2.0 + 6.5, knob_h - 0.8)
-
-    # 底部内腔减重与 Ø6.25mm D型轴孔 (顶面朝上打印？不，翻转 180° 顶面贴热床打印才能无支撑盲孔！)
-    # 直接将旋钮倒置建模：顶面贴 Z=0，轴孔朝上 (+Z)，100% 零支撑！
     inv_body = cyl_z(knob_d - 2.4, 1.5, 0.0, 0.0, 0.0, dia_top=knob_d) + cyl_z(knob_d, knob_h - 1.5, 0.0, 0.0, 1.5)
     for i in range(36):
         ang = 2 * math.pi * i / 36
         gx = (knob_d / 2.0) * math.cos(ang)
         gy = (knob_d / 2.0) * math.sin(ang)
         inv_body = inv_body - cyl_z(1.3, knob_h - 2.2, gx, gy, 1.6)
-    # 顶面 (Z=0) 刻度槽
+    # 顶面 (Z=0) 博朗刻度槽
     inv_body = inv_body - box_centered_xy(2.0, 9.0, 0.8, 0.0, -knob_d / 2.0 + 6.5, -0.05)
-    # 朝上 (+Z) 轴套与 Ø6.25mm D 型孔
+    # 朝上 (+Z) 减重腔与 Ø6.25mm D 型轴套
     skirt_cut = cyl_z(knob_d - 5.6, knob_h - 4.0, 0.0, 0.0, 4.5) - cyl_z(11.6, knob_h, 0.0, 0.0, 0.0)
     shaft_hole = cyl_z(6.25, knob_h - 2.5, 0.0, 0.0, 3.0)
     d_flat = box_centered_xy(7.0, 2.0, knob_h - 2.5, 0.0, 6.25 / 2.0 - 0.55, 3.0)
-    knob_final = inv_body - skirt_cut - (shaft_hole - d_flat)
-
-    # 旁边附带一枚免舵机固定锁销 (Ø5.0mm × 14mm 带 Ø9mm 帽檐，平贴 Z=0 打印)
-    lock_pin = (cyl_z(9.0, 2.0, 0.0, 0.0, 0.0) + cyl_z(5.0, 14.0, 0.0, 0.0, 2.0)).translate((28.0, 0.0, 0.0))
-
-    return knob_final + lock_pin
+    return inv_body - skirt_cut - (shaft_hole - d_flat)
 
 
 # ==============================================================================
 # 生成独立可离线交互的 Three.js 3D 装配与爆炸视图预览器 (preview_3d.html)
 # ==============================================================================
 def export_interactive_html(assembled_parts: list[dict], cfg: dict, out_html: Path) -> None:
-    """将真实 STL 三角网格轻量化嵌入单个 HTML，双击即可旋转/缩放/爆炸拆解/透视内部摄像头仓"""
+    """将真实 STL 网格与全套内部硬件占位块嵌入单个 HTML，支持旋转/爆炸拆解/半透明透视检查"""
     payload = []
     for p in assembled_parts:
         tm: trimesh.Trimesh = p["mesh"]
@@ -526,7 +561,6 @@ def export_interactive_html(assembled_parts: list[dict], cfg: dict, out_html: Pa
             "opacity": p.get("opacity", 1.0),
             "explode_dz": p.get("explode_dz", 0.0),
             "explode_dy": p.get("explode_dy", 0.0),
-            "rotates_with_neck": p.get("rotates_with_neck", False),
             "is_ghost": p.get("is_ghost", False),
             "verts": np.round(tm.vertices, 2).flatten().tolist(),
             "faces": tm.faces.flatten().tolist(),
@@ -539,14 +573,14 @@ def export_interactive_html(assembled_parts: list[dict], cfg: dict, out_html: Pa
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
-<title>SynapBox 3D 打印结构预览器 (适配拓竹 H2D)</title>
+<title>SynapBox v2 阶梯声学控制台 · 3D 打印结构预览器</title>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  body {{ background: #111318; color: #eceff4; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; }}
+  body {{ background: #0f1217; color: #eceff4; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; }}
   #canvas-wrap {{ width: 100vw; height: 100vh; }}
   .panel {{
-    position: fixed; top: 20px; left: 20px; width: 320px;
-    background: rgba(24, 28, 36, 0.88); backdrop-filter: blur(12px);
+    position: fixed; top: 20px; left: 20px; width: 336px;
+    background: rgba(22, 27, 36, 0.90); backdrop-filter: blur(12px);
     border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 18px;
     box-shadow: 0 12px 36px rgba(0,0,0,0.45); z-index: 10;
   }}
@@ -561,41 +595,37 @@ def export_interactive_html(assembled_parts: list[dict], cfg: dict, out_html: Pa
     background: #232936; color: #e2e8f0; font-size: 12px; cursor: pointer; transition: 0.15s;
   }}
   button:hover, button.active {{ background: #0284c7; border-color: #38bdf8; color: #fff; }}
-  .legend {{ margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); font-size: 11.5px; color: #94a3b8; line-height: 1.65; }}
+  .legend {{ margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); font-size: 11.5px; color: #94a3b8; line-height: 1.7; }}
   .dot {{ display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }}
 </style>
 </head>
 <body>
 <div class="panel">
-  <h1>SynapBox · 博朗风模块化音箱</h1>
-  <div class="sub">总尺寸 122×116×178mm · 摄像头仓已适配 81×48×47mm<br>当前屏幕预设：<b>{preset_name}</b></div>
+  <h1>SynapBox v2 · 阶梯声学控制台</h1>
+  <div class="sub">前圆台蓝牙音箱(Ø80.4→63.9×60.8) + 后分离式电控塔<br>总尺寸 122×162×177mm · 屏幕：<b>{preset_name}</b></div>
 
   <div class="ctrl">
     <label><span>爆炸拆解视图 (Explode)</span><span id="exp-val">0%</span></label>
     <input id="explode" type="range" min="0" max="100" value="0" />
   </div>
 
-  <div class="ctrl">
-    <label><span>上舱礼貌微转头 (±38° 硬限位)</span><span id="pan-val">0°</span></label>
-    <input id="pan" type="range" min="-38" max="38" value="0" />
-  </div>
-
   <div class="row">
-    <button id="btn-xray">半透明透视内部</button>
-    <button id="btn-ghost" class="active">显示内部硬件示意</button>
+    <button id="btn-xray">半透明透视暗仓</button>
+    <button id="btn-ghost" class="active">显示内部硬件</button>
   </div>
   <div class="row">
     <button id="btn-front">正视图</button>
     <button id="btn-iso">轴测图</button>
-    <button id="btn-back">背视图(单线出口)</button>
+    <button id="btn-bottom">仰视图(Ø52底孔)</button>
+    <button id="btn-back">背视图(双线出口)</button>
   </div>
 
   <div class="legend">
-    <div><span class="dot" style="background:#f1f5f9"></span>01 下舱声学基座 + 03 上舱头壳 + 05 顶盖 (白色 PLA)</div>
+    <div><span class="dot" style="background:#f1f5f9"></span>01 阶梯底盘 + 02 上层感官塔 + 03 顶盖 (白色 PLA)</div>
     <div><span class="dot" style="background:#1e293b;border:1px solid #64748b"></span>04 抽拉式一体黑前脸面板 (黑色 PLA · 14分钟快打)</div>
-    <div><span class="dot" style="background:#38bdf8"></span>02 腰线磨砂柔光导光环 (0.85mm 薄壁透光)</div>
-    <div><span class="dot" style="background:#eab308"></span>06 滚花大旋钮帽 (丝绸金/银 PLA Silk)</div>
-    <div><span class="dot" style="background:#ef4444"></span>红色半透明块：你的 81×48×47mm 摄像头与小音箱示意</div>
+    <div><span class="dot" style="background:#eab308"></span>05 滚花大旋钮帽 (丝绸银/金 PLA Silk · 10分钟)</div>
+    <div><span class="dot" style="background:#38bdf8"></span>青色圆台：顶部出声蓝牙音箱 (底按键可从底孔直按)</div>
+    <div><span class="dot" style="background:#ef4444"></span>红色/绿色块：摄像头 + 2.42"OLED + ESP32 + 170面包板</div>
     <div style="margin-top:6px;color:#64748b">鼠标左键旋转 · 滚轮缩放 · 右键平移</div>
   </div>
 </div>
@@ -617,22 +647,21 @@ const PARTS = {data_json};
 
 const wrap = document.getElementById('canvas-wrap');
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x111318);
+scene.background = new THREE.Color(0x0f1217);
 
 const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 1, 2000);
-camera.position.set(220, 190, 260);
+camera.position.set(240, 200, 270);
 
 const renderer = new THREE.WebGLRenderer({{ antialias: true }});
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
 wrap.appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 88, 0);
+controls.target.set(0, 82, 5);
 controls.enableDamping = true;
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+scene.add(new THREE.AmbientLight(0xffffff, 0.72));
 const dir1 = new THREE.DirectionalLight(0xffffff, 1.15);
 dir1.position.set(180, 300, 220);
 scene.add(dir1);
@@ -640,20 +669,12 @@ const dir2 = new THREE.DirectionalLight(0x93c5fd, 0.55);
 dir2.position.set(-200, 120, -180);
 scene.add(dir2);
 
-const grid = new THREE.GridHelper(325, 13, 0x334155, 0x1e293b);
+const grid = new THREE.GridHelper(320, 16, 0x334155, 0x1e293b);
 scene.add(grid);
 
-// 构建与拓竹 H2D 325×320mm 热床同尺寸参考框
-const neckGroup = new THREE.Group();
-scene.add(neckGroup);
-const baseGroup = new THREE.Group();
-scene.add(baseGroup);
-
 const meshRecords = [];
-
 for (const p of PARTS) {{
   const geo = new THREE.BufferGeometry();
-  // CAD 坐标 (X右, Y后, Z上) -> Three.js 坐标 (X右, Y上=Z_cad, Z前=-Y_cad)
   const raw = p.verts;
   const pos = new Float32Array(raw.length);
   for (let i = 0; i < raw.length; i += 3) {{
@@ -667,19 +688,15 @@ for (const p of PARTS) {{
 
   const mat = new THREE.MeshStandardMaterial({{
     color: p.color,
-    roughness: p.name.includes('旋钮') ? 0.25 : 0.55,
-    metalness: p.name.includes('旋钮') ? 0.65 : 0.05,
+    roughness: p.name.includes('旋钮') ? 0.25 : 0.52,
+    metalness: p.name.includes('旋钮') ? 0.65 : 0.06,
     transparent: p.opacity < 1.0,
     opacity: p.opacity,
-    emissive: p.name.includes('导光环') ? new THREE.Color(0x0284c7) : new THREE.Color(0x000000),
-    emissiveIntensity: p.name.includes('导光环') ? 0.45 : 0.0,
     side: THREE.DoubleSide
   }});
 
   const mesh = new THREE.Mesh(geo, mat);
-  if (p.rotates_with_neck) neckGroup.add(mesh);
-  else baseGroup.add(mesh);
-
+  scene.add(mesh);
   meshRecords.push({{ mesh, mat, cfg: p }});
 }}
 
@@ -688,12 +705,7 @@ let showGhost = true;
 
 function updateTransforms() {{
   const exp = Number(document.getElementById('explode').value) / 100;
-  const pan = Number(document.getElementById('pan').value);
   document.getElementById('exp-val').textContent = Math.round(exp * 100) + '%';
-  document.getElementById('pan-val').textContent = pan + '°';
-
-  neckGroup.rotation.y = THREE.MathUtils.degToRad(pan);
-
   for (const r of meshRecords) {{
     r.mesh.position.y = r.cfg.explode_dz * exp;
     r.mesh.position.z = -r.cfg.explode_dy * exp;
@@ -701,13 +713,12 @@ function updateTransforms() {{
       r.mesh.visible = showGhost;
     }} else {{
       r.mat.transparent = xray || r.cfg.opacity < 1.0;
-      r.mat.opacity = xray ? 0.32 : r.cfg.opacity;
+      r.mat.opacity = xray ? 0.28 : r.cfg.opacity;
     }}
   }}
 }}
 
 document.getElementById('explode').addEventListener('input', updateTransforms);
-document.getElementById('pan').addEventListener('input', updateTransforms);
 document.getElementById('btn-xray').addEventListener('click', (e) => {{
   xray = !xray;
   e.target.classList.toggle('active', xray);
@@ -719,13 +730,16 @@ document.getElementById('btn-ghost').addEventListener('click', (e) => {{
   updateTransforms();
 }});
 document.getElementById('btn-front').addEventListener('click', () => {{
-  camera.position.set(0, 95, 310); controls.target.set(0, 88, 0);
+  camera.position.set(0, 95, 330); controls.target.set(0, 82, 0);
 }});
 document.getElementById('btn-iso').addEventListener('click', () => {{
-  camera.position.set(220, 190, 260); controls.target.set(0, 88, 0);
+  camera.position.set(240, 200, 270); controls.target.set(0, 82, 5);
+}});
+document.getElementById('btn-bottom').addEventListener('click', () => {{
+  camera.position.set(0, -240, 80); controls.target.set(0, 20, 15);
 }});
 document.getElementById('btn-back').addEventListener('click', () => {{
-  camera.position.set(0, 95, -310); controls.target.set(0, 88, 0);
+  camera.position.set(0, 95, -320); controls.target.set(0, 82, -20);
 }});
 
 window.addEventListener('resize', () => {{
@@ -748,10 +762,10 @@ animate();
 
 
 # ==============================================================================
-# 主流程：生成 STL 零件 + 组装位姿校验 + 导出交互式 HTML 预览
+# 主流程：生成 STL + 自动布尔碰撞/水密性校验 + 导出交互式 HTML 预览
 # ==============================================================================
 def main() -> None:
-    parser = argparse.ArgumentParser(description="生成 SynapBox 3D 打印 STL 零件与预览")
+    parser = argparse.ArgumentParser(description="生成 SynapBox v2 阶梯声学控制台 STL 零件与 3D 预览")
     parser.add_argument("--screen", choices=list(SCREEN_PRESETS.keys()), default=CONFIG["SCREEN_PRESET"],
                         help="选择前脸面板屏幕开孔尺寸预设")
     parser.add_argument("--lens-offset-x", type=float, default=CONFIG["CAM_LENS_OFFSET_X"],
@@ -764,85 +778,149 @@ def main() -> None:
 
     out_dir = Path(__file__).resolve().parent / "stl_output"
     out_dir.mkdir(parents=True, exist_ok=True)
+    # 清理旧版遗留 STL，防止现场打印误拖入旧文件
+    for old_stl in out_dir.glob("*.stl"):
+        old_stl.unlink()
 
-    print(f"🚀 正在构建 SynapBox 3D 打印零件 (屏幕预设: {SCREEN_PRESETS[cfg['SCREEN_PRESET']]['name']})...")
+    print(f"🚀 正在构建 SynapBox v2 阶梯声学控制台零件 (屏幕预设: {SCREEN_PRESETS[cfg['SCREEN_PRESET']]['name']})...")
 
-    m_base = build_01_base_cabinet(cfg)
-    m_ring = build_02_led_diffuser_ring(cfg)
-    m_head, head_meta = build_03_head_pod(cfg)
+    m_base = build_01_console_base(cfg)
+    m_head, head_meta = build_02_head_tower(cfg)
+    m_lid = build_03_top_lid(cfg)
     m_face = build_04_front_faceplate(cfg, head_meta)
-    m_lid = build_05_top_lid(cfg)
-    m_knob = build_06_knob_and_lockpin(cfg)
+    m_knob = build_05_control_knob(cfg)
 
     parts_to_save = [
-        ("01_base_cabinet.stl",       m_base, "白色基础 PLA · 平放免支撑"),
-        ("02_led_diffuser_ring.stl",  m_ring, "白色基础 PLA · 0.85mm 柔光薄壁"),
-        ("03_head_pod.stl",           m_head, "白色基础 PLA · 平放免支撑"),
-        ("04_front_faceplate.stl",    m_face, "黑色基础 PLA · 顶面朝下 14 分钟快打"),
-        ("05_top_lid.stl",            m_lid,  "白色基础 PLA · 倒置平放免支撑"),
-        ("06_knob_and_lockpin.stl",   m_knob, "丝绸银/金 PLA Silk · 滚花大旋钮+锁销"),
+        ("01_console_base.stl",     m_base, "白色基础 PLA · 声学圆台座+敞口电控暗仓"),
+        ("02_head_tower.stl",       m_head, "白色基础 PLA · 上层摄像头与屏幕立塔"),
+        ("03_top_lid.stl",          m_lid,  "白色基础 PLA · 倒置平放免支撑顶盖"),
+        ("04_front_faceplate.stl",  m_face, "黑色基础 PLA · 顶面朝下 14 分钟快打前脸"),
+        ("05_control_knob.stl",     m_knob, "丝绸银/金 PLA Silk · 滚花大旋钮 (~10min)"),
     ]
 
+    total_grams = 0.0
     for fname, mf, note in parts_to_save:
         tm = manifold_to_trimesh(mf)
+        z_min = float(tm.bounds[0][2])
+        assert abs(z_min) < 1e-4, f"{fname} 底面未贴合热床 Z=0 (z_min={z_min})!"
+        assert tm.is_watertight, f"{fname} 非封闭水密流形!"
         fpath = out_dir / fname
         tm.export(str(fpath))
         ext = tm.extents
         vol_cm3 = tm.volume / 1000.0
-        est_grams = vol_cm3 * 0.42  # 约 20% 填充 + 壁厚实心折算克重
+        est_grams = vol_cm3 * 0.42
+        total_grams += est_grams
         print(
-            f"  ✅ {fname:<26} | 尺寸: {ext[0]:5.1f}×{ext[1]:5.1f}×{ext[2]:5.1f} mm "
-            f"| 封闭实体: {str(tm.is_watertight):<5} | 预估耗材: ~{est_grams:4.0f}g | {note}"
+            f"  ✅ {fname:<25} | 尺寸: {ext[0]:5.1f}×{ext[1]:5.1f}×{ext[2]:5.1f} mm "
+            f"| 封闭水密: {str(tm.is_watertight):<5} | Z0平贴 | ~{est_grams:3.0f}g | {note}"
         )
 
-    # 构造组装态预览网格 (含内部 81×48×47mm 摄像头与迷你音箱半透明红色示意块，直观验证零干涉！)
-    z_head_base = cfg["BASE_H"] + cfg["NECK_H"]  # 84.0 mm
-    fp_center_z = z_head_base + head_meta["fp_z0"] + head_meta["fp_h"] / 2.0
+    # ==========================================================================
+    # 组装态空间变换与全套真实硬件三维布尔零干涉验证
+    # ==========================================================================
+    yt_c = cfg["TOWER_D"] / 2.0
+    z_head = cfg["BASE_H"]
+    fp_center_z = z_head + head_meta["fp_z0"] + head_meta["fp_h"] / 2.0
 
-    # 将打印态零件变换到真实组装空间坐标
-    m_ring_asm = m_ring.translate((0.0, 0.0, cfg["BASE_H"] + 0.2))
-    m_head_asm = m_head.translate((0.0, 0.0, z_head_base))
-    # 前脸面板：原本正面朝下躺在 XY (Z=0..2.6)，绕 X 轴旋转 -90° 竖起立在 slot_y_center
+    m_head_asm = m_head.translate((0.0, yt_c, z_head))
     m_face_asm = (
         m_face
         .rotate((90.0, 0.0, 0.0))
-        .translate((0.0, head_meta["slot_y_center"] + 1.3, fp_center_z))
+        .translate((0.0, yt_c + head_meta["slot_y_center"] + 1.3, fp_center_z))
     )
-    # 顶盖：原本倒置 (Z=0 为顶面)，绕 Y 轴翻转 180° 盖在 z_head_base + HEAD_H + 3.0
     m_lid_asm = (
         m_lid
         .rotate((0.0, 180.0, 0.0))
-        .translate((0.0, 0.0, z_head_base + cfg["HEAD_H"] + 3.0))
+        .translate((0.0, yt_c, z_head + cfg["HEAD_H"] + 3.2))
     )
-    # 单独构建组装态旋钮示意 (位于顶盖右侧 +30, -20)
-    m_knob_only = (
-        cyl_z(30.0, 15.0, 0.0, 0.0, 0.0)
-        .translate((30.0, -20.0, z_head_base + cfg["HEAD_H"] + 3.5))
+    m_knob_asm = (
+        m_knob
+        .rotate((0.0, 180.0, 0.0))
+        .translate((33.0, yt_c + 15.0, z_head + cfg["HEAD_H"] + 3.2 + 15.5))
     )
 
-    # 内部真实硬件体积占位示意块 (验证 100% 不碰撞！)
-    ghost_cam = box_centered_xy(
-        cfg["CAM_W"], cfg["CAM_D"], cfg["CAM_H"],
-        0.0,
-        head_meta["slot_y_center"] + 2.5 + cfg["CAM_D"] / 2.0,
-        z_head_base + head_meta["cam_shelf_z"],
+    # 构建全套内部真实硬件三维实体 (用于预览与严格布尔干涉检测)
+    # 1) 顶部出声圆台蓝牙音箱 (底 Ø80.4 -> 顶 Ø63.9 × 高 60.8mm，底面放在 Z=3.22mm)
+    ghost_spk = cyl_z(cfg["SPK_BOT_DIA"], cfg["SPK_H"], 0.0, cfg["SPK_CENTER_Y"], 3.22, dia_top=cfg["SPK_TOP_DIA"])
+
+    # 2) 绿联摄像头 L 型真实轮廓 (下部 44.5×48×19.5mm 折叠夹 + 上部 81×26×27.5mm 镜头横条)
+    cam_y0 = yt_c + head_meta["y_cam_front"] + 0.5
+    cam_z0 = z_head + head_meta["cam_shelf_z"] + 0.05
+    ghost_cam_clip = box_centered_xy(cfg["CAM_CLIP_W"], cfg["CAM_D"], cfg["CAM_CLIP_H"], 0.0, cam_y0 + cfg["CAM_D"] / 2.0, cam_z0)
+    ghost_cam_head = box_centered_xy(cfg["CAM_W"], cfg["CAM_HEAD_D"], cfg["CAM_H"] - cfg["CAM_CLIP_H"], 0.0, cam_y0 + cfg["CAM_HEAD_D"] / 2.0, cam_z0 + cfg["CAM_CLIP_H"])
+    ghost_cam = ghost_cam_clip + ghost_cam_head
+
+    # 3) 2.42 寸 OLED PCB + 背部 7 针 SPI 杜邦母头插头 (深 22mm)
+    preset = SCREEN_PRESETS[cfg["SCREEN_PRESET"]]
+    ghost_oled = m3d.Manifold()
+    if preset["pcb_w"] > 0:
+        bottom_zone_top = (head_meta["cam_shelf_z"] - 2.0) - (head_meta["fp_z0"] + head_meta["fp_h"] / 2.0)
+        bottom_zone_bot = -head_meta["fp_h"] / 2.0 + 3.0
+        scr_world_z = fp_center_z + (bottom_zone_top + bottom_zone_bot) / 2.0
+        oled_y0 = yt_c + head_meta["slot_y_center"] + 1.35
+        ghost_oled_pcb = box_centered_xy(preset["pcb_w"], 1.8, preset["pcb_h"], 0.0, oled_y0 + 1.0, scr_world_z - preset["pcb_h"] / 2.0)
+        ghost_oled_pins = box_centered_xy(18.5, 22.0, 6.0, 0.0, oled_y0 + 13.0, scr_world_z + preset["pcb_h"] / 2.0 - 8.0)
+        ghost_oled = ghost_oled_pcb + ghost_oled_pins
+
+    # 4) 170 孔迷你面包板 (47.5 × 35.5 × 10.5 mm) + ESP32-S3-N16R8 (65 × 28 × 14 mm 含 26mm 长直插 Type-C 插头)
+    ghost_bb170 = box_centered_xy(cfg["BB170_W"], cfg["BB170_D"], cfg["BB170_H"], -27.5, 22.6, 3.25)
+    ghost_esp32 = (
+        box_centered_xy(cfg["ESP32_W"], cfg["ESP32_D"], 14.0, -11.5, 58.2, 3.25)
+        + box_centered_xy(26.0, 12.0, 8.0, 34.0, 58.2, 6.0)  # 右端直插的 26mm 长 Type-C 插头示意
     )
-    ghost_spk = box_centered_xy(82.0, 60.0, 58.0, 0.0, -18.0, 3.0)
+
+    # 5) 顶盖下方 KY-040 旋转编码器模块本体 (31 × 19 × 14 mm 向下伸入后部竖井)
+    ghost_encoder = box_centered_xy(19.0, 31.0, 14.0, 33.0, yt_c + 15.0, z_head + cfg["HEAD_H"] - 14.2)
+
+    # 执行自动化 CSG 零干涉碰撞检查
+    printed_shell = m_base + m_head_asm + m_face_asm + m_lid_asm
+    hw_checks = [
+        ("圆台蓝牙音箱(Ø80.4→63.9×60.8)", ghost_spk),
+        ("绿联摄像头(81×48×47 L型)",      ghost_cam),
+        ("2.42寸OLED+7针杜邦插头",        ghost_oled),
+        ("170孔迷你面包板(47.5×35.5)",    ghost_bb170),
+        ("ESP32-S3+Type-C插头",           ghost_esp32),
+        ("顶盖下方KY-040编码器模块",       ghost_encoder),
+    ]
+    print("\n🔍 自动化三维布尔干涉校验 (CSG Intersection Volume Check):")
+    for hw_name, hw_mf in hw_checks:
+        if hw_mf.num_vert() == 0:
+            continue
+        inter_vol = (printed_shell ^ hw_mf).volume()
+        status = "✅ 0.00 mm³ 零碰撞" if inter_vol < 1e-3 else f"❌ 警告: 干涉体积 {inter_vol:.2f} mm³!"
+        print(f"  • {hw_name:<30} -> {status}")
+        assert inter_vol < 1e-3, f"检测到硬件干涉: {hw_name} ({inter_vol:.2f} mm³)"
+
+    pair_checks = [
+        ("01_底座 vs 02_立塔", m_base, m_head_asm),
+        ("02_立塔 vs 04_前脸", m_head_asm, m_face_asm),
+        ("02_立塔 vs 03_顶盖", m_head_asm, m_lid_asm),
+    ]
+    for p_name, ma, mb in pair_checks:
+        pv = (ma ^ mb).volume()
+        assert pv < 1e-3, f"打印件装配干涉: {p_name} ({pv:.2f} mm³)"
+    print(f"  • 打印件两两装配公差校验         -> ✅ 全部通过 (预估总耗材 ~{total_grams:.0f}g)")
 
     assembled_parts = [
-        {"name": "01 下舱声学基座", "mesh": manifold_to_trimesh(m_base),     "color": "#f1f5f9", "explode_dz": 0.0,   "explode_dy": 0.0,   "rotates_with_neck": False},
-        {"name": "02 腰线导光环",   "mesh": manifold_to_trimesh(m_ring_asm), "color": "#38bdf8", "explode_dz": 26.0,  "explode_dy": 0.0,   "rotates_with_neck": False, "opacity": 0.85},
-        {"name": "03 上舱感官头壳", "mesh": manifold_to_trimesh(m_head_asm), "color": "#f1f5f9", "explode_dz": 58.0,  "explode_dy": 0.0,   "rotates_with_neck": True},
-        {"name": "04 一体黑前脸",   "mesh": manifold_to_trimesh(m_face_asm), "color": "#1e293b", "explode_dz": 58.0,  "explode_dy": -55.0, "rotates_with_neck": True},
-        {"name": "05 顶盖面板",     "mesh": manifold_to_trimesh(m_lid_asm),  "color": "#f8fafc", "explode_dz": 115.0, "explode_dy": 0.0,   "rotates_with_neck": True},
-        {"name": "06 丝绸滚花旋钮", "mesh": manifold_to_trimesh(m_knob_only),"color": "#eab308", "explode_dz": 145.0, "explode_dy": 0.0,   "rotates_with_neck": True},
-        {"name": "内部摄像头(81×48×47)", "mesh": manifold_to_trimesh(ghost_cam), "color": "#ef4444", "opacity": 0.55, "explode_dz": 58.0, "explode_dy": 0.0, "rotates_with_neck": True, "is_ghost": True},
-        {"name": "内部迷你音箱示意",     "mesh": manifold_to_trimesh(ghost_spk), "color": "#f97316", "opacity": 0.50, "explode_dz": 0.0,  "explode_dy": 0.0, "rotates_with_neck": False, "is_ghost": True},
+        {"name": "01 阶梯声学与电控底盘", "mesh": manifold_to_trimesh(m_base),     "color": "#f1f5f9", "explode_dz": 0.0,   "explode_dy": 0.0},
+        {"name": "02 上层感官立塔",       "mesh": manifold_to_trimesh(m_head_asm), "color": "#f8fafc", "explode_dz": 72.0,  "explode_dy": 0.0},
+        {"name": "03 顶盖交互面板",       "mesh": manifold_to_trimesh(m_lid_asm),  "color": "#f1f5f9", "explode_dz": 135.0, "explode_dy": 0.0},
+        {"name": "04 抽拉一体黑前脸",     "mesh": manifold_to_trimesh(m_face_asm), "color": "#1e293b", "explode_dz": 72.0,  "explode_dy": -60.0},
+        {"name": "05 丝绸滚花大旋钮",     "mesh": manifold_to_trimesh(m_knob_asm), "color": "#eab308", "explode_dz": 165.0, "explode_dy": 0.0},
+        {"name": "蓝牙音箱(Ø80.4→63.9×60.8)", "mesh": manifold_to_trimesh(ghost_spk), "color": "#38bdf8", "opacity": 0.72, "explode_dz": 38.0, "explode_dy": -25.0, "is_ghost": True},
+        {"name": "绿联摄像头(81×48×47)",      "mesh": manifold_to_trimesh(ghost_cam), "color": "#ef4444", "opacity": 0.55, "explode_dz": 72.0, "explode_dy": 0.0,   "is_ghost": True},
+        {"name": "170孔面包板(47×35)",        "mesh": manifold_to_trimesh(ghost_bb170),"color": "#22c55e","opacity": 0.65, "explode_dz": 22.0, "explode_dy": 0.0,   "is_ghost": True},
+        {"name": "ESP32-S3+Type-C插头",       "mesh": manifold_to_trimesh(ghost_esp32),"color": "#a855f7","opacity": 0.65, "explode_dz": 22.0, "explode_dy": 0.0,   "is_ghost": True},
+        {"name": "KY-040编码器模块",          "mesh": manifold_to_trimesh(ghost_encoder),"color":"#f97316","opacity": 0.60, "explode_dz": 122.0,"explode_dy": 0.0,   "is_ghost": True},
     ]
+    if ghost_oled.num_vert() > 0:
+        assembled_parts.append({
+            "name": "2.42寸OLED+7针杜邦头", "mesh": manifold_to_trimesh(ghost_oled), "color": "#10b981", "opacity": 0.60, "explode_dz": 72.0, "explode_dy": -40.0, "is_ghost": True
+        })
 
     html_path = Path(__file__).resolve().parent / "preview_3d.html"
     export_interactive_html(assembled_parts, cfg, html_path)
-    print(f"\n🎨 交互式 3D 装配与爆炸预览已生成: {html_path}")
+    print(f"\n🎨 交互式 3D 装配与爆炸预览已更新: {html_path}")
 
 
 if __name__ == "__main__":
