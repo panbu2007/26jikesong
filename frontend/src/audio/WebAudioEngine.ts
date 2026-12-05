@@ -1,4 +1,5 @@
 import type { AmbientId, AudioCommand, Chime, Library, Profile, Snapshot, Spectrum, Track } from "../contracts";
+import pcmWorkletUrl from "./pcm.worklet.js?url&no-inline";
 
 type Voice = { gain: GainNode; stop: () => void; media?: HTMLAudioElement };
 type Playing = { key: string; voice: Voice; began: number };
@@ -27,17 +28,20 @@ export class WebAudioEngine {
   private ambientKey?: string;
   private audition?: Voice;
   private auditionTimeout = 0;
-  private duck = 1;
+  private pcmModule?: Promise<void>;
   private listening = false;
   private feedback?: AbortController;
-  private feedbackSounding = false;
-  private quietMonitor?: AbortController;
+  private feedbackPlaying = false;
+  private quietEnabled = false;
+  private conversationOnset?: number;
+  private conversationUntil = 0;
   private conversation = false;
   private keepAliveOsc?: OscillatorNode;
   private keepAliveGain?: GainNode;
   private keepAliveTimer = 0;
   onFinished: (seconds: number) => void = () => {};
   onNotice: (text: string) => void = () => {};
+  onStateChange: () => void = () => {};
 
   get enabled() {
     return this.ctx?.state === "running";
@@ -45,14 +49,19 @@ export class WebAudioEngine {
   get sounding() {
     return !!(this.active || this.audition || this.ambient || this.feedbackSounding);
   }
+  get feedbackSounding() {
+    return this.feedbackPlaying;
+  }
   get buffering() {
     return !!this.pending;
   }
-  synthFallback(track: Track) {
+  synthFallback(track: Track, channel: "music" | "ambient" = "music") {
+    if (channel === "ambient")
+      return this.ambientKey === track.url && !!this.ambient && !this.ambient.media;
     return !this.pending && !!this.active?.key.endsWith("/" + track.url) && !this.active.voice.media;
   }
 
-  async unlock() {
+  private context() {
     if (!this.ctx) {
       this.ctx = new AudioContext();
       this.master = this.ctx.createGain();
@@ -64,8 +73,65 @@ export class WebAudioEngine {
       this.music.connect(this.master);
       this.master.connect(this.analyser).connect(this.ctx.destination);
       this.startBluetoothKeepAlive();
+      this.ctx.onstatechange = () => this.onStateChange();
     }
-    await this.ctx.resume();
+    return this.ctx;
+  }
+
+  async unlock() {
+    const ctx = this.context();
+    if (ctx.state !== "running") await ctx.resume();
+    this.onStateChange();
+  }
+
+  async capturePcm(signal: AbortSignal, frame: (pcm: Int16Array, rms: number) => void) {
+    const ctx = this.context();
+    // A suspended context can already own the graph. The first gesture resumes that same graph.
+    void this.unlock().catch(() => {});
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false,
+    });
+    let input: MediaStreamAudioSourceNode | undefined;
+    let node: AudioWorkletNode | undefined;
+    const release = () => {
+      input?.disconnect();
+      if (node) {
+        node.port.onmessage = null;
+        node.port.postMessage("stop");
+        node.port.close();
+        node.disconnect();
+        this.conversationUntil = 0;
+        this.updateConversation(0);
+      }
+      stream.getTracks().forEach(track => track.stop());
+    };
+    if (signal.aborted) return release();
+    signal.addEventListener("abort", release, { once: true });
+    try {
+      this.pcmModule ??= ctx.audioWorklet.addModule(pcmWorkletUrl).catch(error => {
+        this.pcmModule = undefined;
+        throw error;
+      });
+      await this.pcmModule;
+      if (signal.aborted) return;
+      input = ctx.createMediaStreamSource(stream);
+      node = new AudioWorkletNode(ctx, "voice-pcm", {
+        channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1],
+      });
+      node.port.onmessage = (event: MessageEvent<Int16Array>) => {
+        const pcm = event.data;
+        let energy = 0;
+        for (const sample of pcm) energy += sample * sample;
+        const rms = Math.sqrt(energy / pcm.length) / 32768;
+        if (this.quietEnabled) this.updateConversation(rms);
+        frame(pcm, rms);
+      };
+      input.connect(node).connect(ctx.destination);
+    } catch (error) {
+      signal.removeEventListener("abort", release);
+      release();
+      throw error;
+    }
   }
 
   /** Sub-audible 22Hz carrier bypassing analyser: keeps Bluetooth A2DP awake across 30-min idle windows without affecting spectrum. */
@@ -315,11 +381,6 @@ export class WebAudioEngine {
       volume = state.esp32.vol * 0.006;
     if (Math.abs(this.master!.gain.value - volume) > 0.002)
       this.master!.gain.setTargetAtTime(volume, now, 0.04);
-    const duck = state.gaze_active ? 0.2 : 1;
-    if (this.duck !== duck) {
-      this.duck = duck;
-      this.mixMusic(1, 0.25);
-    }
     if (this.playbackRevision !== state.playback_revision) {
       this.rest = undefined;
       this.playbackRevision = state.playback_revision;
@@ -334,69 +395,38 @@ export class WebAudioEngine {
     }
     const muted = !state.playing || state.current_profile === "SILENCE";
     this.setAmbient(muted ? null : state.ambient_layer ?? (state.rain_enabled ? "rain" : null), library);
-    this.monitorConversation(state.study_quiet_ducking && !muted);
+    const quiet = state.study_quiet_ducking && !muted;
+    if (this.quietEnabled && !quiet) {
+      this.conversationUntil = 0;
+      this.updateConversation(0);
+    }
+    this.quietEnabled = quiet;
   }
 
-  private mixMusic(ceiling = 1, duration = 0.2) {
+  private mixMusic(duration = 0.2) {
     if (!this.ctx || !this.music) return;
-    const gain = Math.min(ceiling, this.duck, this.audition ? 0.12 : 1,
+    const gain = Math.min(this.audition ? 0.12 : 1,
       this.feedbackSounding || this.conversation || this.listening ? 0.2 : 1);
     ramp(this.music.gain, gain, this.ctx.currentTime, duration);
   }
 
   setListening(listening: boolean) {
     this.listening = listening;
-    this.mixMusic(1, 0.25);
+    this.mixMusic(0.25);
   }
 
-  monitorSpeech(stream: MediaStream, sample: (rms: number) => void) {
-    const ctx = this.ctx!;
-    const input = ctx.createMediaStreamSource(stream);
-    const meter = ctx.createAnalyser();
-    meter.fftSize = 1024;
-    input.connect(meter);
-    const data = new Float32Array(meter.fftSize);
-    const timer = window.setInterval(() => {
-      meter.getFloatTimeDomainData(data);
-      sample(Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length));
-    }, 50);
-    return () => {
-      clearInterval(timer);
-      input.disconnect();
-      meter.disconnect();
-    };
-  }
-
-  private monitorConversation(enabled: boolean) {
-    if (enabled === !!this.quietMonitor) return;
-    this.quietMonitor?.abort();
-    this.quietMonitor = undefined;
-    this.conversation = false;
-    this.mixMusic();
-    if (!enabled) return;
-    const monitor = new AbortController();
-    this.quietMonitor = monitor;
-    const listen = async () => {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
-      const stop = () => stream.getTracks().forEach((track) => track.stop());
-      if (monitor.signal.aborted) return stop();
-      let holdUntil = 0;
-      const unmeter = this.monitorSpeech(stream, rms => {
-        const now = performance.now();
-        if (rms > 0.045) holdUntil = now + 550;
-        if (this.conversation !== (now < holdUntil)) {
-          this.conversation = now < holdUntil;
-          this.mixMusic();
-        }
-      });
-      monitor.signal.addEventListener("abort", () => {
-        unmeter();
-        stop();
-      }, { once: true });
-    };
-    void listen().catch(() => {
-      if (!monitor.signal.aborted) this.onNotice("交谈闪避需要麦克风权限");
-    });
+  // Quiet mode shares the active input. Closing or gating the microphone also closes this meter.
+  private updateConversation(rms: number) {
+    const now = this.ctx!.currentTime;
+    if (rms > 0.045 && !this.feedbackSounding) {
+      this.conversationOnset ??= now;
+      if (this.conversation || now - this.conversationOnset >= 0.14) this.conversationUntil = now + 0.55;
+    } else this.conversationOnset = undefined;
+    const active = now < this.conversationUntil;
+    if (active !== this.conversation) {
+      this.conversation = active;
+      this.mixMusic();
+    }
   }
 
   private chime(kind: Chime): AudioBuffer {
@@ -441,11 +471,11 @@ export class WebAudioEngine {
     const controller = new AbortController();
     const { signal } = controller;
     this.feedback = controller;
-    this.feedbackSounding = false;
+    this.feedbackPlaying = false;
     this.mixMusic();
     const play = (buffer: AudioBuffer) => new Promise<void>((resolve) => {
       if (signal.aborted) return resolve();
-      this.feedbackSounding = true;
+      this.feedbackPlaying = true;
       this.mixMusic();
       const source = this.ctx!.createBufferSource();
       source.buffer = buffer;
@@ -455,6 +485,10 @@ export class WebAudioEngine {
       source.onended = () => {
         signal.removeEventListener("abort", stop);
         source.disconnect();
+        if (this.feedback === controller) {
+          this.feedbackPlaying = false;
+          this.mixMusic();
+        }
         resolve();
       };
       source.start();
@@ -468,7 +502,7 @@ export class WebAudioEngine {
     } finally {
       if (this.feedback === controller) {
         this.feedback = undefined;
-        this.feedbackSounding = false;
+        this.feedbackPlaying = false;
         this.mixMusic();
       }
     }
@@ -481,10 +515,8 @@ export class WebAudioEngine {
       if (profile) this.deck(profile, cmd.track, cmd.duration_s, true);
     } else if (cmd.command === "PLAY_TTS_OR_CHIME") {
       void this.feedbackAudio(cmd);
-    } else if (cmd.command === "SET_DUCKING" && cmd.gain != null) {
-      this.mixMusic(cmd.gain, cmd.duration_s);
     }
-    // Playback and persistent mixer settings are reconciled by the accompanying snapshot.
+    // Gaze and focus SET_DUCKING hints follow the actual local recording or audible cue.
   }
 
   preview(profile: Profile, done: () => void) {
@@ -531,7 +563,6 @@ export class WebAudioEngine {
     clearTimeout(this.auditionTimeout);
     clearInterval(this.keepAliveTimer);
     this.feedback?.abort();
-    this.quietMonitor?.abort();
     this.active?.voice.stop();
     this.pending?.voice.stop();
     this.ambient?.stop();
@@ -539,6 +570,9 @@ export class WebAudioEngine {
     this.keepAliveOsc?.stop();
     this.keepAliveOsc?.disconnect();
     this.keepAliveGain?.disconnect();
-    void this.ctx?.close();
+    if (this.ctx) {
+      this.ctx.onstatechange = null;
+      void this.ctx.close();
+    }
   }
 }

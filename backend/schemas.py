@@ -27,8 +27,8 @@ class TransitionMode(StrEnum):
     PROD_MODE = "PROD_MODE"
 
 
-ProfileId = Literal["piano_calm", "epic_battle", "lofi_beats", "acoustic_jazz",
-                    "gem_pop_rock", "gem_acoustic", "upbeat_pop"]
+ProfileId = Literal["piano_calm", "acoustic_jazz", "lofi_beats", "folk_acoustic", "rnb_soul",
+                    "upbeat_pop", "hiphop_rap", "rock_band", "epic_battle"]
 SoundTarget = ProfileId | Literal["SILENCE"]
 AmbientId = Literal["rain", "campfire"]
 Chime = Literal["confirm", "focus_done", "reject"]
@@ -262,6 +262,11 @@ class TrackEventPayload(Contract):
     playback_revision: int | None = Field(default=None, ge=0)
 
 
+class PlayTrackPayload(Contract):
+    profile: ProfileId
+    track_url: str | None = Field(default=None, max_length=512)
+
+
 class UtterancePayload(Contract):
     text: str = Field(min_length=1, max_length=512, pattern=r"\S")
 
@@ -313,6 +318,11 @@ class TrackEvent(Contract):
     payload: TrackEventPayload
 
 
+class PlayTrack(Contract):
+    type: Literal["PLAY_TRACK"] = "PLAY_TRACK"
+    payload: PlayTrackPayload
+
+
 class UserUtterance(Contract):
     type: Literal["USER_UTTERANCE_TEXT"] = "USER_UTTERANCE_TEXT"
     payload: UtterancePayload
@@ -333,7 +343,7 @@ class BrainLog(Contract):
     payload: BrainLogPayload
 
 
-ClientMessage = Annotated[MockInject | ModeSwitch | ResetPriors | SpectrumFrame | TrackEvent |
+ClientMessage = Annotated[MockInject | ModeSwitch | ResetPriors | SpectrumFrame | TrackEvent | PlayTrack |
                           UserUtterance | CameraControl | SceneCapture, Field(discriminator="type")]
 ServerMessage = Annotated[SnapshotMessage | AudioCommand | BrainLog, Field(discriminator="type")]
 client_adapter = TypeAdapter(ClientMessage)

@@ -56,7 +56,7 @@ def test_health_and_state(client):
 def test_rescan_and_static_audio(client, paths):
     library, _ = paths
     before = client.get("/api/library").json()
-    assert len(before["profiles"]) == 7 and len(before["ambient"]) == 2
+    assert len(before["profiles"]) == 9 and len(before["ambient"]) == 2
     path = library / "piano_calm" / "子目录" / "琴 & 雨 #1.WaV"
     path.parent.mkdir()
     with wave.open(str(path), "wb") as wav:

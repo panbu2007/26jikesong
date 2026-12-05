@@ -269,11 +269,12 @@ def test_event_vision_memory_jpeg_dwell_and_next_track(rig_factory, tmp_path, mo
     monkeypatch.setattr(cv2, "imwrite", lambda *args: pytest.fail("image written to disk"))
     rig, messages = rig_factory(provider, mode)
     machine = rig.machine
+    occupied = activity != "EMPTY"
 
     async def run():
         machine.play(True)
         machine.vision.request_scene("手动")  # No live frame yet.
-        rig.frames(12, hand=False)
+        rig.frames(12, hand=False, face=occupied)
         assert calls == [] and machine.vision.scene_job is None
         machine.telemetry(machine.mock_telemetry.model_copy(update={"event": "ATTENTION_SPIKE"}), None)
         await machine.vision.scene_job
@@ -302,7 +303,7 @@ def test_event_vision_memory_jpeg_dwell_and_next_track(rig_factory, tmp_path, mo
         rig.clock[0] += scene_gate.COOLDOWN_SECONDS[mode]
         await machine.handle(s.SceneCapture())
         machine.telemetry(machine.mock_telemetry.model_copy(update={"event": "ATTENTION_SPIKE"}), None)
-        rig.frames(12)
+        rig.frames(12, hand=occupied, face=occupied)
         await machine.vision.scene_job
         assert len(calls) == 2 and machine.state.vlm_status == "ready"
         assert machine.vision.live and not machine.state.playing and not machine.state.oled_state.privacy_lock
@@ -439,8 +440,9 @@ def test_audio_upload_pairs_before_asr_and_reset_invalidates_old_pair(tmp_path, 
         if json.loads(request.content)["model"] == "test-vision":
             return reply({"label": "举指示意"})
         return reply({"intent": "PLAYBACK_CONTROL", "action": "PAUSE", "reply_tts": "已暂停"})
-    app = create_app(Settings(LLM_API_KEY="mock", VLM_MODEL="test-vision"), memory_path=tmp_path / "memory.json",
-                     hardware=False, http_transport=httpx.MockTransport(provider))
+    settings = Settings(LLM_API_KEY="mock", VLM_MODEL="test-vision", ASR_MODEL="whisper-1")
+    app = create_app(settings, memory_path=tmp_path / "memory.json", hardware=False,
+                     http_transport=httpx.MockTransport(provider))
     with TestClient(app) as client:
         m = app.state.machine
         rig = Rig(m, camera_clock)

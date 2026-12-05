@@ -2,8 +2,8 @@
   "profiles": [
     {
       "id": "piano_calm",
-      "name": "轻柔钢琴",
-      "energy": 0.25,
+      "name": "古典 · 钢琴",
+      "energy": 0.22,
       "vocal": false,
       "synth": {
         "waveform": "sine",
@@ -21,51 +21,9 @@
       }
     },
     {
-      "id": "epic_battle",
-      "name": "高燃电子",
-      "energy": 0.92,
-      "vocal": false,
-      "synth": {
-        "waveform": "sawtooth",
-        "root_hz": 110,
-        "bpm": 146,
-        "cutoff_hz": 2600,
-        "notes": [
-          0,
-          0,
-          7,
-          12,
-          3,
-          7,
-          10,
-          7
-        ]
-      }
-    },
-    {
-      "id": "lofi_beats",
-      "name": "Lo-Fi 节拍",
-      "energy": 0.5,
-      "vocal": false,
-      "synth": {
-        "waveform": "triangle",
-        "root_hz": 164.81,
-        "bpm": 84,
-        "cutoff_hz": 780,
-        "notes": [
-          0,
-          7,
-          10,
-          3,
-          7,
-          5
-        ]
-      }
-    },
-    {
       "id": "acoustic_jazz",
-      "name": "原声爵士",
-      "energy": 0.3,
+      "name": "爵士 · 器乐",
+      "energy": 0.32,
       "vocal": false,
       "synth": {
         "waveform": "triangle",
@@ -83,11 +41,114 @@
       }
     },
     {
-      "id": "gem_pop_rock",
-      "name": "流行摇滚",
-      "energy": 0.85,
+      "id": "lofi_beats",
+      "name": "Lo-Fi · 轻节拍",
+      "energy": 0.48,
+      "vocal": false,
+      "synth": {
+        "waveform": "triangle",
+        "root_hz": 164.81,
+        "bpm": 84,
+        "cutoff_hz": 780,
+        "notes": [
+          0,
+          7,
+          10,
+          3,
+          7,
+          5
+        ]
+      }
+    },
+    {
+      "id": "folk_acoustic",
+      "name": "民谣 · 原声",
+      "energy": 0.4,
       "vocal": true,
-      "artist": "邓紫棋",
+      "synth": {
+        "waveform": "sine",
+        "root_hz": 174.61,
+        "bpm": 76,
+        "cutoff_hz": 1150,
+        "notes": [
+          0,
+          5,
+          9,
+          7,
+          4,
+          0
+        ]
+      }
+    },
+    {
+      "id": "rnb_soul",
+      "name": "R&B · 律动",
+      "energy": 0.58,
+      "vocal": true,
+      "synth": {
+        "waveform": "triangle",
+        "root_hz": 196,
+        "bpm": 92,
+        "cutoff_hz": 1400,
+        "notes": [
+          0,
+          3,
+          7,
+          10,
+          14,
+          10
+        ]
+      }
+    },
+    {
+      "id": "upbeat_pop",
+      "name": "流行",
+      "energy": 0.72,
+      "vocal": true,
+      "synth": {
+        "waveform": "sawtooth",
+        "root_hz": 196,
+        "bpm": 118,
+        "cutoff_hz": 2000,
+        "notes": [
+          0,
+          4,
+          7,
+          9,
+          7,
+          4,
+          2,
+          5
+        ]
+      }
+    },
+    {
+      "id": "hiphop_rap",
+      "name": "说唱 · Hip-Hop",
+      "energy": 0.8,
+      "vocal": true,
+      "synth": {
+        "waveform": "sawtooth",
+        "root_hz": 130.81,
+        "bpm": 96,
+        "cutoff_hz": 1650,
+        "notes": [
+          0,
+          0,
+          3,
+          5,
+          7,
+          5,
+          3,
+          0
+        ]
+      }
+    },
+    {
+      "id": "rock_band",
+      "name": "摇滚",
+      "energy": 0.86,
+      "vocal": true,
       "synth": {
         "waveform": "square",
         "root_hz": 146.83,
@@ -106,45 +167,24 @@
       }
     },
     {
-      "id": "gem_acoustic",
-      "name": "不插电弹唱",
-      "energy": 0.4,
-      "vocal": true,
-      "artist": "邓紫棋",
-      "synth": {
-        "waveform": "sine",
-        "root_hz": 174.61,
-        "bpm": 76,
-        "cutoff_hz": 1150,
-        "notes": [
-          0,
-          5,
-          9,
-          7,
-          4,
-          0
-        ]
-      }
-    },
-    {
-      "id": "upbeat_pop",
-      "name": "轻快流行",
-      "energy": 0.78,
-      "vocal": true,
+      "id": "epic_battle",
+      "name": "电子",
+      "energy": 0.94,
+      "vocal": false,
       "synth": {
         "waveform": "sawtooth",
-        "root_hz": 196,
-        "bpm": 118,
-        "cutoff_hz": 2000,
+        "root_hz": 110,
+        "bpm": 146,
+        "cutoff_hz": 2600,
         "notes": [
           0,
-          4,
+          0,
           7,
-          9,
+          12,
+          3,
           7,
-          4,
-          2,
-          5
+          10,
+          7
         ]
       }
     }

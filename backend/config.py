@@ -6,6 +6,7 @@ from typing import get_args
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field, SecretStr
 
+from .profile_migration import LEGACY_PROFILE_IDS
 from .schemas import AmbientId, DriverMode, ProfileId, TransitionMode
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -15,9 +16,9 @@ DATA_DIR = ROOT / "backend" / "data"
 class Settings(BaseModel):
     LLM_API_BASE: str = "https://api.openai.com/v1"
     LLM_API_KEY: SecretStr = SecretStr("")
-    LLM_MODEL: str = "gpt-4o-mini"
-    VLM_MODEL: str = "gpt-4o-mini"
-    ASR_MODEL: str = "whisper-1"
+    LLM_MODEL: str = "gemini-2.5-flash"
+    VLM_MODEL: str = "qwen3-vl-plus"
+    ASR_MODEL: str = "gemini-2.5-flash"
     ESP32_SERIAL_PORT: str = "AUTO"
     ESP32_BAUDRATE: int = Field(default=115200, gt=0)
     OLED_DRIVER_MODE: DriverMode = "SPI_7PIN"
@@ -29,6 +30,10 @@ class Settings(BaseModel):
     @classmethod
     def load(cls, env_path: Path = ROOT / ".env") -> "Settings":
         values = {**dotenv_values(env_path, encoding="utf-8-sig"), **os.environ}
+        for old, new in LEGACY_PROFILE_IDS.items():
+            old_key = "NETEASE_PLAYLIST_" + old.upper()
+            if old_key in values:
+                values.setdefault("NETEASE_PLAYLIST_" + new.upper(), values[old_key])
         playlists = {}
         for group in (*get_args(ProfileId), *get_args(AmbientId)):
             value = (values.get("NETEASE_PLAYLIST_" + group.upper()) or "").strip()

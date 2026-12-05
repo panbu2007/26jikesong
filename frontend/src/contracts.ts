@@ -9,12 +9,14 @@ export const activityNames: Record<Activity, string> = {
 };
 export const profileIds = [
   "piano_calm",
-  "epic_battle",
-  "lofi_beats",
   "acoustic_jazz",
-  "gem_pop_rock",
-  "gem_acoustic",
+  "lofi_beats",
+  "folk_acoustic",
+  "rnb_soul",
   "upbeat_pop",
+  "hiphop_rap",
+  "rock_band",
+  "epic_battle",
 ] as const;
 export type ProfileId = (typeof profileIds)[number];
 export type Target = ProfileId | "SILENCE";
@@ -83,6 +85,7 @@ export interface WorkingMemory {
   active: boolean;
   override_profile: Target | null;
   override_track: string | null;
+  resolved_track?: Track | null;
   reason: string | null;
   expires_after_tracks: number;
 }
@@ -229,6 +232,7 @@ export type ClientMessage =
   | { type: "RESET_PRIORS"; payload: Record<string, never> }
   | { type: "MOCK_INJECT"; payload: Mock }
   | { type: "SPECTRUM_FRAME"; payload: { spectrum: Spectrum } }
+  | { type: "PLAY_TRACK"; payload: { profile: ProfileId; track_url?: string | null } }
   | {
       type: "TRACK_EVENT";
       payload: {

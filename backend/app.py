@@ -67,8 +67,8 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         netease.on_update = machine.refresh_library
         netease.on_synced = machine.refresh_custom_pools
         app.state.netease = netease
-        app.state.netease_cdn = httpx.AsyncClient(follow_redirects=True, transport=cdn_transport,
-                                                  timeout=httpx.Timeout(15, connect=4))
+        app.state.netease_cdn = httpx.AsyncClient(follow_redirects=True, trust_env=False, transport=cdn_transport,
+                                                  timeout=httpx.Timeout(connect=5.0, read=60.0, write=15.0, pool=10.0))
         bridge = SerialBridge(settings.ESP32_SERIAL_PORT, settings.ESP32_BAUDRATE)
         app.state.machine, app.state.hub = machine, hub
         machine.log("FAST_BRAIN", "状态总线就绪 · 等待 ESP32 心跳")
@@ -139,9 +139,11 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         pairing, activity, revision = machine.vision.capture(), machine.state.activity, machine.prior_revision
         try:
             text = await transcribe(settings, file, http_transport)
-        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, KeyError):
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, KeyError, IndexError):
             machine.log("SLOW_BRAIN", "语音转写暂不可用 · 切换浏览器识别或文本输入")
             return {"status": "browser_fallback", "reason": "asr_unavailable", "text": "", "route": None}
+        if not text:
+            return {"status": "no_speech", "reason": "empty_transcript", "text": "", "route": None}
         return {"status": "ok", "text": text, "route": await machine.route_utterance(text, activity, pairing, revision)}
 
     @app.get("/api/voice/tts")

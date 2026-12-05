@@ -56,7 +56,7 @@ interface Props {
 const vlmStatus: Record<string, string> = {
   no_key: "未配置视觉 API", idle: "等待事件", analyzing: "识别中", ready: "已识别",
   cooldown: "抽帧冷却中", waiting: "等待画面稳定", unavailable: "识别暂不可用",
-  low_confidence: "置信度偏低 · 已忽略",
+  low_confidence: "置信度偏低 · 已忽略", holding: "有人在位 · 维持稳态",
 };
 
 function CameraView({ state, online, send }: Props) {
@@ -124,7 +124,7 @@ function CameraView({ state, online, send }: Props) {
       <div className="vision-metrics">
         <label>2 秒手势稳定度 <progress max={1} value={stability} /> <b>{Math.round(stability * 100)}%</b></label>
         <div><span>反射匹配 {Math.round((state.reflex_match_score ?? 0) * 100)}%</span>
-          <span role="status">{vlmStatus[status]}</span></div>
+          <span role="status">{vlmStatus[status] ?? status}</span></div>
         <button disabled={!stream || status === "no_key" || status === "analyzing" || status === "cooldown"}
           onClick={() => send({ type: "SCENE_CAPTURE", payload: {} })}>立即远程抽帧识别</button>
       </div>

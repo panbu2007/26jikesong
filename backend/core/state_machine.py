@@ -1,12 +1,13 @@
 import asyncio
 from collections.abc import Callable
 from datetime import datetime
+from itertools import chain
 from time import monotonic
 
 import httpx
 
 from .. import schemas as s
-from ..brain.llm_router import Intent, LlmRouter, RouteDecision
+from ..brain.llm_router import Intent, LlmRouter, RouteDecision, exact_profile
 from ..config import Settings
 from ..hardware.serial_bridge import SerialBridge
 from ..library_scanner import LibraryScanner
@@ -40,6 +41,7 @@ class StateMachine:
         self.library, self.memory, self.emit = library, memory, emit
         self.netease = netease
         self.prior_revision = 0
+        self.last_active_activity: s.Activity = s.Activity.STUDY
         self.gate, self.timer = SceneGate(), FocusTimer()
         self.router = LlmRouter(settings, transport)
         self.voice = VoiceFeedback()
@@ -171,10 +173,11 @@ class StateMachine:
                       *, edge: s.SynapseEdge | None = None) -> s.Track | None:
         working = self.memory.state.working_memory
         if working.active:
+            if working.resolved_track is not None:
+                return working.resolved_track
+            # Older working memories may only have the title.
             _, match = self.library.match_track(working.override_track, target)
-            if match and match.url.startswith("/audio/"):
-                return match
-            return working.resolved_track or match or self.library.next_track(target, after)
+            return match or self.library.next_track(target, after)
         if edge is None:
             edge = self.memory.preferred_edge(self.state.activity, self.state.light_level)
         pool = self.library.custom_pool(edge) if edge and edge.to == target and edge.custom_query else None
@@ -265,13 +268,24 @@ class StateMachine:
         self.gate.observe(None)
         self.state.candidate_activity, self.state.candidate_progress = None, 0
         self.state.activity = activity
+        if activity != s.Activity.EMPTY:
+            self.last_active_activity = activity
         self.choose_context(queue_only=from_camera and self.state.mode == s.TransitionMode.PROD_MODE)
         self.log("FAST_BRAIN", f"活动稳态已确认 · {activity.value}")
 
     def play(self, enabled: bool) -> None:
         state = self.state
         self.play_requested = enabled
-        state.playing = enabled and state.current_profile != "SILENCE"
+        if enabled and state.current_profile == "SILENCE":
+            edge = self.memory.preferred_edge(state.activity, state.light_level)
+            if edge and edge.to != "SILENCE":
+                self.select(edge.to, self.context_track(edge.to, edge=edge))
+            else:
+                study = self.memory.preferred_edge(s.Activity.STUDY, state.light_level)
+                target = study.to if study and study.to != "SILENCE" else "piano_calm"
+                self.one_shot(target, self.context_track(target, edge=study), "主动播放 · 临时唤醒")
+            return
+        state.playing = enabled
         if state.playing and self.started_at is None:
             self.started_at = monotonic()
         elif not state.playing:
@@ -313,7 +327,7 @@ class StateMachine:
             if remaining > 0 and working.override_profile:
                 track = self.library.next_track(working.override_profile, state.current_track)
                 self.memory.set_working(working.model_copy(update={
-                    "override_track": track.title if track else None, "resolved_track": None,
+                    "override_track": track.title if track else None, "resolved_track": track,
                     "expires_after_tracks": remaining}))
                 self.sync_memory()
                 self.select(working.override_profile, track)
@@ -324,11 +338,14 @@ class StateMachine:
         elif feedback:
             early_penalty = self.reinforce(feedback) and feedback < 0
         target = self.memory.target(state.activity, state.light_level)
-        track = (state.next_track if state.next_track_profile == target
+        track = (state.next_track if not working.active and state.next_track_profile == target
                  else self.context_track(target, state.current_track))
         self.select(target, track, taffy="pout" if early_penalty else "none")
 
     def skip(self, elapsed_s: float | None = None) -> None:
+        if self.state.current_profile == "SILENCE":
+            self.play(True)
+            return
         elapsed = self.elapsed() if elapsed_s is None else elapsed_s
         self.next(-0.12 if elapsed < 15 else 0)
 
@@ -452,10 +469,26 @@ class StateMachine:
     def one_shot(self, profile: s.SoundTarget, track: s.Track | None, reason: str, count: int = 1) -> None:
         self.memory.set_working(s.WorkingMemoryState(active=True, override_profile=profile,
             override_track=track.title if track else None, reason=reason, expires_after_tracks=count,
-            resolved_track=track if track and track.url.startswith("/api/netease/stream/") else None))
+            resolved_track=track))
         self.sync_memory()
         self.play_requested = True
         self.select(profile, track, taffy="smile")
+
+    def play_track(self, data: s.PlayTrackPayload) -> None:
+        if data.track_url is None:
+            track = self.library.next_track(data.profile)
+        else:
+            pools = chain(((edge.to, edge.custom_tracks) for edge in self.memory.state.synapses),
+                          ((p.id, p.tracks) for p in self.library.library.profiles))
+            # The same URL can carry different title/preview metadata in two profiles.
+            ordered = sorted(pools, key=lambda pool: pool[0] != data.profile)
+            track = next((t for _, tracks in ordered for t in tracks if t.url == data.track_url), None)
+            if track is None:
+                self.log("FAST_BRAIN", "曲库直点 · 曲目未收录，请刷新曲库")
+                return
+        reason = "曲库直点播放"
+        self.one_shot(data.profile, track, reason, 1)
+        self.log("FAST_BRAIN", f"{reason} · {self.library.title(data.profile, track)}")
 
     def focus(self, decision: RouteDecision) -> None:
         state = self.state
@@ -471,8 +504,13 @@ class StateMachine:
             self.gate.observe(None)
             state.candidate_activity, state.candidate_progress = None, 0
             state.activity = decision.context_activity
+            if decision.context_activity != s.Activity.EMPTY:
+                self.last_active_activity = decision.context_activity
             self.choose_context(force=self.temporary_playback, immediate=True)
-        self.play(True)
+        if state.current_profile == "SILENCE":
+            self.play_requested = True  # The timer follows the scene's silence until its preference changes.
+        else:
+            self.play(True)
         self.timer.start(decision.seconds)
         state.focus_remaining_s, state.oled_state.focus_progress = decision.seconds, 0
         self.cue("FOCUS_TIMER", "专注计时开始")
@@ -493,16 +531,19 @@ class StateMachine:
         state, intent = self.state, decision.intent
         scene = decision.context_activity or context
         if intent == Intent.LONG_TERM_PREF:
-            if decision.custom_query and not (tracks or self.library.matches(decision.custom_query, decision.profile)):
+            query = decision.custom_query
+            has_custom_tracks = bool(query and (tracks or self.library.matches(query, decision.profile)))
+            # A known artist can use the genre preset offline and regain its own pool on the next sync.
+            if query and not has_custom_tracks and exact_profile(query) != decision.profile:
                 decision.reply_tts = "暂未找到可播曲目"
                 self.cue("IDLE_BREATH", decision.reply_tts)
                 return
             applies = scene == state.activity
             was_temporary = state.working_memory.active
             self.memory.override(scene, decision.light, decision.profile, clear_working=applies,
-                                 custom_query=decision.custom_query, tracks=tracks)
+                                 custom_query=query, tracks=tracks)
             self.sync_memory()
-            play_custom = bool(decision.custom_query and applies and decision.light in ("ANY", state.light_level))
+            play_custom = has_custom_tracks and applies and decision.light in ("ANY", state.light_level)
             if play_custom:
                 self.play_requested = True
             if applies and decision.profile == "SILENCE" and decision.light in ("ANY", state.light_level):
@@ -630,6 +671,7 @@ class StateMachine:
             self.prior_revision += 1
             self.vision.clear_training()
             self.memory.reset()
+            self.last_active_activity = s.Activity.STUDY
             self.sync_memory()
             self.choose_context(force=self.temporary_playback or bool(self.playing_query), immediate=bool(self.playing_query))
             self.save_prefs()
@@ -637,6 +679,8 @@ class StateMachine:
             self.log("SLOW_BRAIN", "出厂先验已恢复 · 工作记忆与手势表已清空")
         elif isinstance(message, s.SpectrumFrame):
             self.state.oled_state.spectrum = data.spectrum
+        elif isinstance(message, s.PlayTrack):
+            self.play_track(data)
         elif isinstance(message, s.TrackEvent):
             # Two listening tabs can finish the same file. Credit that playback only once.
             if data.playback_revision is not None and data.playback_revision != self.state.playback_revision:

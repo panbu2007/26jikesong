@@ -13,12 +13,13 @@ from urllib.parse import urlsplit
 
 import pyncm
 import qrcode
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter
 from pyncm.apis import cloudsearch, login, playlist, track
 from qrcode.image.svg import SvgPathFillImage
 from requests.exceptions import RequestException
 
 from ..config import Settings
+from ..profile_migration import LEGACY_PROFILE_IDS
 from ..schemas import Track
 from .catalog import RECOMMENDATIONS, Group, prefer_full, relevant_songs
 
@@ -41,6 +42,7 @@ _sdk_lock = Lock()
 
 def _session(saved: str | None = None):
     session = pyncm.LoadSessionFromString(saved) if saved else pyncm.CreateNewSession()
+    session.trust_env = False
     session.request = partial(session.request, timeout=(3, 6))
     return session
 
@@ -99,8 +101,18 @@ class NeteaseClient:
         self.catalog: dict[Group, list[Track]] = {}
         if enabled and self.cache_path.is_file():
             try:
-                self.catalog = catalog_type.validate_json(self.cache_path.read_bytes())
-            except (ValidationError, OSError):
+                cached = json.loads(self.cache_path.read_bytes())
+                legacy = {new: cached.pop(old) for old, new in LEGACY_PROFILE_IDS.items()
+                          if isinstance(cached, dict) and old in cached}
+                older = catalog_type.validate_python(legacy)
+                self.catalog = catalog_type.validate_python(cached)
+                for group, tracks in older.items():
+                    current = self.catalog.setdefault(group, [])
+                    urls = {t.url for t in current}
+                    current.extend(t for t in tracks if t.url not in urls)
+                if older:
+                    _write_json(self.cache_path, catalog_type.dump_python(self.catalog, mode="json"))
+            except (ValueError, OSError):
                 pass
         self.session: pyncm.Session | None = None
         self.mode: Literal["anonymous", "offline", "vip_or_user"] = "offline"

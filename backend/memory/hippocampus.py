@@ -1,9 +1,11 @@
 """Atomic single-process memory store. Factory data is always read-only."""
+import json
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal
 
+from ..profile_migration import migrate_memory
 from ..schemas import (Activity, GestureReflexItem, LightLevel, MemoryState, SoundTarget, SynapseEdge,
                        Track, TransitionMode, WorkingMemoryState)
 
@@ -22,7 +24,11 @@ class Hippocampus:
     def __init__(self, factory: Path, path: Path, default_mode: TransitionMode):
         self.factory, self.path = factory, path
         if path.is_file():
-            self.state = MemoryState.model_validate_json(path.read_bytes())
+            data = json.loads(path.read_bytes())
+            migrated = migrate_memory(data)
+            self.state = MemoryState.model_validate(data)
+            if migrated:
+                self.save(self.state)
         else:
             initial = self.factory_state()
             initial.mode = default_mode
@@ -54,7 +60,7 @@ class Hippocampus:
         edges = [e for e in self.state.synapses if e.from_activity == activity and e.light in (light, "ANY")]
         if light == LightLevel.DARK and any(e.origin == "light_modulated" for e in edges):
             daylight = self.preferred_edge(activity, LightLevel.BRIGHT)
-            if not daylight or daylight.to != "gem_pop_rock":
+            if not daylight or daylight.to != "rock_band":
                 edges = [e for e in edges if e.origin != "light_modulated"]
         return max(edges, key=lambda e: (e.light == light, e.weight), default=None)
 
@@ -81,12 +87,12 @@ class Hippocampus:
                                weight=0.88, origin="explicit_override", updated_at=stamp)
             state.synapses.append(edge)
         edge.custom_query, edge.custom_tracks = custom_query, tracks or []
-        if light != LightLevel.DARK and target == "gem_pop_rock":
+        if light != LightLevel.DARK and target == "rock_band":
             dark = next((e for e in state.synapses if e.from_activity == activity
-                         and e.light == LightLevel.DARK and e.to == "gem_acoustic"), None)
+                         and e.light == LightLevel.DARK and e.to == "folk_acoustic"), None)
             if dark is None:
                 state.synapses.append(SynapseEdge(**{"from": activity}, light=LightLevel.DARK,
-                                      to="gem_acoustic", weight=0.82, origin="light_modulated", updated_at=stamp))
+                                      to="folk_acoustic", weight=0.82, origin="light_modulated", updated_at=stamp))
             else:
                 dark.weight, dark.origin, dark.updated_at = 0.82, "light_modulated", stamp
         if clear_working:

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 from time import monotonic
+from typing import Literal
 
 import cv2
 import httpx
@@ -17,7 +18,7 @@ MIN_SCENE_CONFIDENCE = 0.65
 
 
 class SceneResult(Contract):
-    activity: Activity
+    activity: Activity | Literal["NONE"]
     confidence: Fraction = Field(strict=True)
 
 
@@ -48,12 +49,23 @@ class RemoteVision:
     async def infer(self, frame: np.ndarray | bytes, *, naming: bool = False) -> SceneResult | GestureName | None:
         if not self.enabled:
             return None
-        prompt = ('给画面中的手势起简短中文名。只输出 JSON {"label":"手势名"}。' if naming else
-                  '只判断镜头正前方、距离最近的桌面主座位。聚焦主用户的双手、手中道具和姿态。'
-                  '翻书或执笔书写选 STUDY，握持游戏手柄选 GAMING，双手敲键盘选 CODING，'
-                  '后仰靠椅放松选 RELAX。主座位无人时始终选 EMPTY，即使背景中有人。'
-                  '忽略远处展厅中站立、围观或走动的路人。主用户或道具看不清时降低置信度。'
-                  '只输出一个 JSON 对象，含 activity 枚举及 0 到 1 的数值 confidence。')
+        if naming:
+            prompt = '给画面中的手势起简短中文名。只输出 JSON {"label":"手势名"}。'
+        else:
+            prompt = (
+                '先判断镜头正前方近处的主位置是否有人，再判断主用户是否有明确的活动事件。'
+                '主用户包括桌前主座位上的人，也包括在展台近处正对镜头站立或俯身面向音箱体验的人。'
+                '只忽略远处背景中走动或围观的无关路人。'
+                '翻阅书本或纸质资料、执笔书写或低头阅读桌面书页，选 "STUDY"。'
+                '双手握持游戏手柄，选 "GAMING"。双手在键盘或笔记本电脑上打字办公，选 "CODING"。'
+                '身体明显后仰、倚靠椅背放松休息，选 "RELAX"。'
+                '近处主位置有人但没有上述明确动作或道具事件时，必须输出 "NONE"，严禁输出 "EMPTY"。'
+                '例如正常端坐、看向镜头或屏幕、说话交互、近处站立体验、双手在画面外或静放桌面，'
+                '以及手部或道具被遮挡而无法确认事件，都选 "NONE"。'
+                '只有近处主位置完全空无一人（空椅或空桌，近处也没有站立或俯身的人）才选 "EMPTY"。'
+                '只输出单个 JSON 对象，格式为 {"activity": "STUDY" | "GAMING" | "CODING" | "RELAX" | "NONE" | "EMPTY", '
+                '"confidence": 0到1的数值}，activity 只选其中一个值。'
+            )
         try:
             jpg = frame if isinstance(frame, bytes) else await asyncio.to_thread(jpeg_bytes, frame)
             uri = "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")

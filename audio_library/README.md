@@ -6,13 +6,15 @@
 
 | 目录 | 声场 |
 | --- | --- |
-| `piano_calm/` | 轻柔钢琴 |
-| `epic_battle/` | 高燃电子 |
-| `lofi_beats/` | Lo-Fi 节拍 |
-| `acoustic_jazz/` | 原声爵士 |
-| `gem_pop_rock/` | 流行摇滚 |
-| `gem_acoustic/` | 不插电弹唱 |
-| `upbeat_pop/` | 轻快流行 |
-| `ambient/` | 独立的环境音轨。雨声用 `rain.mp3`，柴火声用 `campfire.mp3`，也可使用其他支持的扩展名。 |
+| `piano_calm/` | 古典 · 钢琴 |
+| `acoustic_jazz/` | 爵士 · 器乐 |
+| `lofi_beats/` | Lo-Fi · 轻节拍 |
+| `folk_acoustic/` | 民谣 · 原声 |
+| `rnb_soul/` | R&B · 律动 |
+| `upbeat_pop/` | 流行 |
+| `hiphop_rap/` | 说唱 · Hip-Hop |
+| `rock_band/` | 摇滚 |
+| `epic_battle/` | 电子 |
+| `ambient/` | 自然环境音。雨声用 `rain.mp3`，柴火声用 `campfire.mp3`，也可使用其他支持的扩展名。 |
 
-`manifest.json` 保存初始标签、七组程序化音色与环境音层参数。空曲库下，点击「合成试听」即可听到选定声场，雨声开关可叠加程序化雨声。
+`manifest.json` 定义九种音乐流派的顺序、名称、能量、人声标签和合成音色，以及雨声、柴火两种独立环境音。空曲库下也可点击「合成试听」听到选定流派，并在主轨上叠加环境音。

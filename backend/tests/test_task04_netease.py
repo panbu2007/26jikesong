@@ -283,12 +283,12 @@ def test_local_first_ambient_playlist_override_and_async_rescan(console, provide
         folder = tmp_path / "audio" / group
         folder.mkdir()
         (folder / file).touch()
-    settings = Settings(netease_playlists={"gem_acoustic": 1234})
+    settings = Settings(netease_playlists={"folk_acoustic": 1234})
     with console(settings) as (client, _):
         data = client.get("/api/library").json()
         profiles = {p["id"]: p["tracks"] for p in data["profiles"]}
         assert [t["title"] for t in profiles["piano_calm"]] == ["本地钢琴", "久石让 - Summer"]
-        assert profiles["gem_acoustic"][0]["title"] == "自选 - 歌单 1234"
+        assert profiles["folk_acoustic"][0]["title"] == "自选 - 歌单 1234"
         rain = next(a["tracks"] for a in data["ambient"] if a["id"] == "rain")
         assert [t["url"] for t in rain] == ["/audio/ambient/rain.ogg", "/api/netease/stream/3"]
         assert "signature" not in (tmp_path / "netease_cache.json").read_text(encoding="utf-8")
@@ -312,8 +312,8 @@ def test_open_local_routes(text, query):
 
 @pytest.mark.parametrize(("text", "query"), [
     ("现在放首陶喆的普通朋友", "陶喆的普通朋友"), ("来首陈奕迅的十年", "陈奕迅的十年"),
-    ("来首《安静》", "安静"), ("放首听见下雨的声音", "听见下雨的声音"),
-    ("点播 Hotel California", "Hotel California"),
+    ("来首《安静》", "安静"), ("来首安静", "安静"), ("放首听见下雨的声音", "听见下雨的声音"),
+    ("点播 Hotel California", "Hotel California"), ("play Work", "Work"),
 ])
 def test_open_song_uses_whole_search_term(text, query):
     decision = local_route(text)
@@ -331,12 +331,27 @@ def test_open_remote_route_accepts_custom_query_without_fixed_profile():
     assert decision.custom_query == "王菲" and decision.profile == "upbeat_pop"
 
 
+def test_demo_artist_pool_plays_rock_and_follows_dark_modulation(console, provider):
+    provider.queries["邓紫棋"] = [song(90, "G.E.M.鄧紫棋", "光年之外")]
+    provider.queries["赵雷 成都"] = [song(91, "趙雷", "成都")]
+    with console() as (client, _), client.websocket_connect("/ws") as ws:
+        send(ws, "USER_UTTERANCE_TEXT", text="看书听纯音乐太困了，以后看书给我放邓紫棋")
+        bright = until(ws, "STATE_SNAPSHOT", lambda p: p["current_profile"] == "rock_band")
+        assert bright["playing"] and bright["current_track"]["url"].endswith("/90")
+        send(ws, "MOCK_INJECT", light_level="DARK")
+        dark = until(ws, "STATE_SNAPSHOT", lambda p: p["light_level"] == "DARK")
+        assert dark["current_profile"] == "folk_acoustic" and dark["current_track"]["url"].endswith("/91")
+        send(ws, "MOCK_INJECT", light_level="BRIGHT")
+        restored = until(ws, "STATE_SNAPSHOT", lambda p: p["light_level"] == "BRIGHT")
+        assert restored["current_track"] == bright["current_track"]
+
+
 def test_open_artist_scene_loop_restart_and_factory_reset(console, provider):
     with console() as (client, _), client.websocket_connect("/ws") as ws:
         send(ws, "USER_UTTERANCE_TEXT", text="以后看书给我放陶喆")
         fade = until(ws, "AUDIO_COMMAND", lambda p: p["command"] == "CROSSFADE_TO")
         assert fade["track"]["url"] == "/api/netease/stream/10" and fade["duration_s"] == 1.5
-        trained = until(ws, "STATE_SNAPSHOT", lambda p: p["playing"] and p["current_profile"] == "upbeat_pop")
+        trained = until(ws, "STATE_SNAPSHOT", lambda p: p["playing"] and p["current_profile"] == "rnb_soul")
         edge, = [e for e in trained["synapses"] if e.get("custom_query") == "陶喆"]
         assert len(edge["custom_tracks"]) == 5 and not trained["working_memory"]["active"]
         send(ws, "MOCK_INJECT", activity="GAMING")
@@ -376,16 +391,17 @@ def test_one_shot_search_local_priority_and_expiration(console, tmp_path, provid
 
 
 def test_two_scene_pools_share_profile_without_leaking_and_resync_with_entitlements(console, provider):
-    provider.queries["王菲"] = [song(60, "王菲", "红豆")]
+    provider.queries["方大同"] = [song(60, "方大同", "爱爱爱")]
     with console() as (client, _), client.websocket_connect("/ws") as ws:
         send(ws, "USER_UTTERANCE_TEXT", text="以后看书给我放陶喆")
         until(ws, "STATE_SNAPSHOT", lambda p: p["oled_state"]["title"] == "陶喆 - 普通朋友")
-        send(ws, "USER_UTTERANCE_TEXT", text="以后打游戏听王菲")
-        trained = until(ws, "STATE_SNAPSHOT", lambda p: any(e.get("custom_query") == "王菲" for e in p["synapses"]))
+        send(ws, "USER_UTTERANCE_TEXT", text="以后打游戏听方大同")
+        trained = until(ws, "STATE_SNAPSHOT", lambda p: any(e.get("custom_query") == "方大同" for e in p["synapses"]))
+        assert {e["to"] for e in trained["synapses"] if e.get("custom_query")} == {"rnb_soul"}
         assert trained["oled_state"]["title"] == "陶喆 - 普通朋友"
         send(ws, "MOCK_INJECT", activity="GAMING")
-        until(ws, "STATE_SNAPSHOT", lambda p: p["oled_state"]["title"] == "王菲 - 红豆")
-        provider.queries["王菲"] = [song(61, "王菲", "旋木")]
+        until(ws, "STATE_SNAPSHOT", lambda p: p["oled_state"]["title"] == "方大同 - 爱爱爱")
+        provider.queries["方大同"] = [song(61, "方大同", "三人游")]
         assert client.post("/api/netease/sync").status_code == 202
         wait_for_sync(client)
         state = client.get("/api/state").json()

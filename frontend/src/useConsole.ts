@@ -9,6 +9,7 @@ export function useConsole() {
   const [online, setOnline] = useState(false);
   const [notice, setNotice] = useState("");
   const [engine] = useState(() => new WebAudioEngine());
+  const [audioEnabled, setAudioEnabled] = useState(false);
   const socket = useRef<WebSocket | null>(null);
   const latest = useRef<Snapshot | undefined>(undefined);
   const catalog = useRef<Library | undefined>(undefined);
@@ -26,6 +27,17 @@ export function useConsole() {
       request = 0;
     let libraryRetry = 0;
     const controller = new AbortController();
+    engine.onStateChange = () => {
+      if (!alive) return;
+      setAudioEnabled(engine.enabled);
+      if (engine.enabled && socket.current?.readyState === WebSocket.OPEN && latest.current && catalog.current)
+        engine.sync(latest.current, catalog.current);
+    };
+    const unlock = () => {
+      if (!engine.enabled) void engine.unlock().catch(() => {});
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
     const loadLibrary = async () => {
       const token = ++request;
       clearTimeout(libraryRetry);
@@ -108,6 +120,9 @@ export function useConsole() {
     }, 1000 / 12);
     return () => {
       alive = false;
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+      engine.onStateChange = () => {};
       clearTimeout(retry);
       clearTimeout(libraryRetry);
       clearInterval(timer);
@@ -132,5 +147,5 @@ export function useConsole() {
       setNotice("曲库刷新失败，请检查后端连接");
     }
   };
-  return { state, library, logs, online, engine, send, rescan, notice, setNotice };
+  return { state, library, logs, online, engine, audioEnabled, send, rescan, notice, setNotice };
 }

@@ -1,254 +1,277 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Mic, Send, Terminal } from "lucide-react";
+import { SpeechSegment, type CaptureSource } from "../audio/SpeechSegment";
 import type { WebAudioEngine } from "../audio/WebAudioEngine";
 import type { Snapshot } from "../contracts";
 
 interface Recognition {
   lang: string;
   interimResults: boolean;
-  onresult: ((e: { results: { transcript: string }[][] }) => void) | null;
+  onresult: ((event: { results: { transcript: string }[][] }) => void) | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
   abort(): void;
 }
-type Source = "manual" | "gaze" | "encoder";
-type Capture = { controller: AbortController; source: Source; ended: boolean; heard: boolean; sent?: boolean; stop?: () => void };
+
+const browser = window as Window & {
+  SpeechRecognition?: new () => Recognition;
+  webkitSpeechRecognition?: new () => Recognition;
+};
+const BrowserSpeech = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+type Session = { source: CaptureSource; finish: () => void; frame?: (data: Int16Array, rms: number) => void };
+type UploadQueue = { controller: AbortController; tail?: Promise<void> };
+
 interface Props {
   online: boolean;
   state: Snapshot;
   engine: WebAudioEngine;
   submit: (text: string) => Promise<boolean>;
 }
-const micOptions = { audio: { echoCancellation: true, noiseSuppression: true }, video: false };
-const releaseStream = (stream: MediaStream) => stream.getTracks().forEach(track => track.stop());
 
 export default function VoiceInput({ online, state, engine, submit }: Props) {
-  const current = useRef<Capture | null>(null);
-  const grant = useRef<AbortController | null>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const [mode, setMode] = useState<"always" | "gaze" | "off">("always");
+  const alwaysOn = mode === "always";
+  const gazeAuto = mode === "gaze";
+  const [wake, setWake] = useState<"gaze" | "encoder" | null>(null);
+  const [manual, setManual] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [preferBrowser, setPreferBrowser] = useState(false);
+  const [micError, setMicError] = useState("");
+  const [message, setMessage] = useState("");
   const [text, setText] = useState("");
-  const [status, setStatus] = useState("");
-  const [phase, setPhase] = useState<"idle" | "listening" | "sending">("idle");
-  const [auto, setAuto] = useState(false);
-  const [arming, setArming] = useState(false);
+  const session = useRef<Session | null>(null);
+  const uploads = useRef<UploadQueue | null>(null);
   const gaze = state.gaze_active;
   const press = state.encoder_press_revision ?? 0;
   const previous = useRef({ eligible: false, gaze, press });
+  const source = !online ? null : manual ? "manual" : gazeAuto ? wake : alwaysOn ? "always" : null;
+  const useBrowser = !!BrowserSpeech && source !== "always" && (!state.cloud_asr_available || preferBrowser);
+  const needsPcm = !!source && !useBrowser;
 
-  function finish(capture: Capture, message: string, useText = false) {
-    if (current.current !== capture) return;
-    current.current = null;
-    capture.controller.abort();
-    engine.setListening(false);
-    setPhase("idle");
-    setStatus(message);
-    if (useText) input.current?.focus();
-  }
-
-  function stop(capture: Capture) {
-    if (capture.ended) return;
-    capture.ended = true;
-    capture.stop?.();
-  }
-
-  function browserListen(capture: Capture, retry = false) {
-    const browser = window as Window & {
-      SpeechRecognition?: new () => Recognition;
-      webkitSpeechRecognition?: new () => Recognition;
-    };
-    const Speech = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
-    if (!Speech) return finish(capture, "语音识别暂不可用，请输入文字指令。", true);
-    const recognition = new Speech();
-    recognition.lang = "zh-CN";
-    recognition.interimResults = false;
-    recognition.onresult = event => {
-      if (current.current !== capture) return;
-      const transcript = event.results[0]?.[0]?.transcript.trim();
-      if (transcript) {
-        void submit(transcript);
-        finish(capture, "已识别 · " + transcript);
-      }
-    };
-    recognition.onerror = () => finish(capture, "未能识别语音，可重试或输入文字。", true);
-    recognition.onend = () => finish(capture, "未听清指令，可重试或输入文字。");
-    capture.stop = () => recognition.stop();
-    capture.ended = false;
-    capture.controller.signal.addEventListener("abort", () => recognition.abort(), { once: true });
-    try {
-      recognition.start();
-      setPhase("listening");
-      setStatus(retry ? "已切换浏览器识别，请再说一次。" : "正在使用浏览器识别中文…");
-    } catch {
-      finish(capture, "麦克风暂不可用，请输入文字指令。", true);
+  useLayoutEffect(() => {
+    if (!online) {
+      setManual(false);
+      setSending(false);
+      setMessage("");
+      return;
     }
-  }
-
-  async function start(source: Source) {
-    if (!online || current.current) return;
-    const capture: Capture = { controller: new AbortController(), source, ended: false, heard: false };
-    current.current = capture;
-    const { signal } = capture.controller;
-    let unmeter: (() => void) | undefined;
-    let stream: MediaStream | undefined;
-    const release = () => {
-      unmeter?.();
-      unmeter = undefined;
-      if (stream) releaseStream(stream);
-      stream = undefined;
+    const queue: UploadQueue = { controller: new AbortController() };
+    uploads.current = queue;
+    return () => {
+      uploads.current = null;
+      queue.controller.abort();
     };
-    signal.addEventListener("abort", release, { once: true });
-    setPhase("listening");
-    setStatus("正在打开麦克风…");
-    try {
-      await engine.unlock();
-      if (signal.aborted || capture.ended) return finish(capture, "");
-      if (source === "manual" && (!state.cloud_asr_available || typeof MediaRecorder === "undefined")) {
-        browserListen(capture);
-        return;
-      }
-      stream = await navigator.mediaDevices.getUserMedia(micOptions);
-      if (signal.aborted || capture.ended) {
-        release();
-        return finish(capture, "");
-      }
-      engine.setListening(true);
-      if (source !== "manual") {
-        const began = performance.now();
-        let lastSpeech = began;
-        unmeter = engine.monitorSpeech(stream, rms => {
-          const now = performance.now();
-          if (rms >= 0.023) {
-            capture.heard = true;
-            lastSpeech = now;
-          }
-          if (!capture.heard && now - began >= 4000) return finish(capture, "未检测到语音");
-          if ((capture.heard && now - lastSpeech >= 1000) || now - began >= 30000) stop(capture);
-        });
-      }
-      if (!state.cloud_asr_available || typeof MediaRecorder === "undefined") {
-        browserListen(capture);
-        return;
-      }
-      const recorder = new MediaRecorder(stream);
-      const chunks: Blob[] = [];
-      capture.stop = () => { if (recorder.state === "recording") recorder.stop(); };
-      signal.addEventListener("abort", capture.stop, { once: true });
-      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-      recorder.onerror = () => finish(capture, "录音失败，可重试或输入文字。", true);
-      recorder.onstop = async () => {
-        release();
-        if (signal.aborted) return;
-        engine.setListening(false);
-        if (!chunks.length || (source !== "manual" && !capture.heard)) return finish(capture, "未检测到语音");
-        setPhase("sending");
-        setStatus("正在转写语音…");
-        const type = recorder.mimeType || "audio/webm";
-        const ext = type.includes("mp4") ? "mp4" : type.includes("ogg") ? "ogg" : "webm";
-        const body = new FormData();
-        body.append("file", new Blob(chunks, { type }), "speech." + ext);
-        capture.sent = true;
-        try {
-          const res = await fetch("/api/voice/transcribe", { method: "POST", body, signal });
-          if (res.ok) {
-            const result = await res.json();
-            if (result.status === "ok") return finish(capture, "已识别 · " + result.text);
-          }
-        } catch { /* Keep text input available when the service is offline. */ }
-        if (signal.aborted) return;
-        if (source === "manual") browserListen(capture, true);
-        else finish(capture, "转写暂不可用，可按住说话或输入文字。", true);
-      };
-      recorder.start();
-      setStatus(source === "manual" ? "正在录音，松开发送。" : "正在录音，说完后自动发送。");
-    } catch {
-      release();
+  }, [online]);
+
+  const upload = useCallback((wav: Blob) => {
+    const queue = uploads.current;
+    if (!queue) return;
+    const { signal } = queue.controller;
+    setSending(true);
+    // A manual press may interrupt standby while the previous sentence is still being routed.
+    const job = (queue.tail ?? Promise.resolve()).then(async () => {
       if (signal.aborted) return;
-      if (source === "manual") browserListen(capture, true);
-      else finish(capture, "麦克风暂不可用，请检查授权。");
-    }
-  }
-
-  async function toggleAuto() {
-    if (auto) return setAuto(false);
-    if (grant.current) return;
-    const attempt = new AbortController();
-    grant.current = attempt;
-    setArming(true);
-    try {
-      await engine.unlock();
-      if (attempt.signal.aborted) return;
-      const permission = await navigator.mediaDevices.getUserMedia(micOptions);
-      releaseStream(permission);
-      if (!attempt.signal.aborted) {
-        setAuto(true);
-        setStatus("等待正脸注视或旋钮按压");
+      const body = new FormData();
+      body.append("file", wav, "speech.wav");
+      try {
+        const response = await fetch("/api/voice/transcribe", { method: "POST", body, signal });
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (signal.aborted) return;
+        if (result.status === "no_speech") setMessage("");
+        else if (result.status === "ok") {
+          setMessage("已识别 · " + result.text);
+          setPreferBrowser(false);
+        } else if (result.status === "browser_fallback") {
+          setPreferBrowser(true);
+          setMessage(BrowserSpeech ? "云端转写暂不可用，可按住使用浏览器识别。" : "转写暂不可用，可输入文字指令。");
+        } else throw Error();
+      } catch {
+        if (!signal.aborted) setMessage("转写暂不可用，请重试或输入文字。");
       }
-    } catch {
-      if (!attempt.signal.aborted) setStatus("请允许麦克风访问以启用自动拾音。");
-    } finally {
-      if (grant.current === attempt) {
-        grant.current = null;
-        setArming(false);
+    });
+    queue.tail = job;
+    void job.then(() => {
+      if (!signal.aborted && queue.tail === job) {
+        queue.tail = undefined;
+        setSending(false);
       }
-    }
-  }
+    });
+  }, []);
 
-  useEffect(() => {
-    const eligible = auto && online;
+  useLayoutEffect(() => {
+    const eligible = online && gazeAuto;
     const prev = previous.current;
     previous.current = { eligible, gaze, press };
-    const capture = current.current;
-    if (!online) grant.current?.abort();
-    if (capture && (!online || (capture.source !== "manual" && !eligible && !capture.sent))) {
-      finish(capture, "自动拾音已停止");
-    } else if (eligible && capture && capture.source !== "manual" && prev.gaze && !gaze) {
-      stop(capture);
-    } else if (eligible && !capture) {
-      if (prev.eligible && press > prev.press) void start("encoder");
-      else if (gaze && (!prev.eligible || !prev.gaze)) void start("gaze");
+    if (!eligible) setWake(null);
+    else if (session.current?.source !== "manual") {
+      if (prev.eligible && press > prev.press) setWake(active => active ?? "encoder");
+      else if (gaze && (!prev.eligible || !prev.gaze)) setWake(active => active ?? "gaze");
+      else if (prev.eligible && prev.gaze && !gaze) session.current?.finish();
     }
-  }, [auto, online, gaze, press]);
+  }, [online, gazeAuto, gaze, press]);
 
-  useEffect(() => () => {
-    grant.current?.abort();
-    const capture = current.current;
-    current.current = null;
-    capture?.controller.abort();
-    engine.setListening(false);
-  }, [engine]);
+  useLayoutEffect(() => {
+    if (!source) return;
+    let ducked = false;
+    const duck = (active: boolean) => {
+      if (ducked === active) return;
+      ducked = active;
+      engine.setListening(active);
+      setRecording(active);
+    };
+    const disarm = () => {
+      duck(false);
+      if (source === "manual") setManual(false);
+      else if (source !== "always") setWake(null);
+    };
 
+    if (useBrowser && BrowserSpeech) {
+      const recognition = new BrowserSpeech();
+      recognition.lang = "zh-CN";
+      recognition.interimResults = false;
+      session.current = { source, finish: () => { duck(false); recognition.stop(); } };
+      recognition.onresult = event => {
+        const transcript = event.results[0]?.[0]?.transcript.trim();
+        if (transcript) {
+          setMessage("已识别 · " + transcript);
+          void submit(transcript);
+        }
+      };
+      recognition.onerror = () => { setMessage("未能识别语音，可重试或输入文字。"); disarm(); };
+      recognition.onend = disarm;
+      try {
+        recognition.start();
+        duck(true);
+      } catch {
+        setMessage("浏览器识别暂不可用，可输入文字指令。");
+        disarm();
+      }
+      return () => {
+        session.current = null;
+        recognition.onresult = recognition.onerror = recognition.onend = null;
+        recognition.abort();
+        duck(false);
+      };
+    }
+
+    const segment = new SpeechSegment(source);
+    let ended = false;
+    let feedbackTail = 0;
+    const finish = () => {
+      if (ended) return;
+      ended = source !== "always";
+      const wav = segment.takeWav();
+      disarm();
+      if (wav) upload(wav);
+    };
+    const frame = (pcm: Int16Array, rms: number) => {
+      if (ended) return;
+      if (source === "always") {
+        if (engine.feedbackSounding) feedbackTail = 8; // also discard 160 ms of acoustic echo
+        if (engine.feedbackSounding || uploads.current?.tail || feedbackTail > 0) {
+          if (!engine.feedbackSounding && feedbackTail > 0) feedbackTail--;
+          segment.clear();
+          duck(false);
+          return;
+        }
+      } else duck(true);
+      const event = segment.push(pcm, rms);
+      if (event === "speech") duck(true);
+      if (event === "end") finish();
+    };
+    session.current = { source, finish, frame };
+    return () => { session.current = null; duck(false); };
+  }, [source, engine, useBrowser, upload, submit]);
+
+  // Keep the device open across standby, speech and manual takeover. Gaze-only idle releases it.
+  useEffect(() => {
+    setReady(false);
+    setMicError("");
+    if (!needsPcm) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const retry = () => {
+      window.removeEventListener("pointerdown", retry);
+      window.removeEventListener("keydown", retry);
+      void open(false);
+    };
+    async function open(retryOnGesture: boolean) {
+      try {
+        await engine.capturePcm(signal, (pcm, rms) => session.current?.frame?.(pcm, rms));
+        if (!signal.aborted) { setReady(true); setMicError(""); }
+      } catch {
+        if (signal.aborted) return;
+        if (retryOnGesture) {
+          setMicError("点击页面并允许麦克风访问");
+          if (navigator.userActivation?.hasBeenActive) return retry();
+          window.addEventListener("pointerdown", retry, { signal });
+          window.addEventListener("keydown", retry, { signal });
+        } else {
+          setMicError("麦克风暂不可用，请检查浏览器授权。");
+          if (BrowserSpeech) setPreferBrowser(true);
+        }
+      }
+    }
+    void open(!navigator.userActivation?.hasBeenActive);
+    return () => controller.abort();
+  }, [engine, needsPcm]);
+
+  const startManual = () => { setWake(null); setManual(true); setMessage(""); };
   const releaseManual = () => {
-    if (current.current?.source === "manual") stop(current.current);
+    if (session.current?.source === "manual") session.current.finish();
+    else setManual(false);
   };
+  function statusText() {
+    if (!online) return "";
+    if (recording) return manual ? "正在录音，松开发送。" : "正在录音，说完后自动发送。";
+    if (sending) return "正在转写语音…";
+    if (micError || message) return micError || message;
+    if (!source) return gazeAuto ? "等待正脸注视或旋钮按压" : "";
+    if (!engine.enabled) return "点击页面激活音频与拾音";
+    if (!ready) return "正在打开麦克风…";
+    return alwaysOn ? "常开拾音待命" : "等待语音…";
+  }
+  const hint = statusText();
+
   return <>
     <form className="command" onSubmit={async e => {
       e.preventDefault();
       if (text.trim() && await submit(text.trim())) setText("");
     }}>
       <Terminal size={15} />
-      <input ref={input} aria-label="快捷文本指令" maxLength={512} value={text} disabled={!online}
+      <input aria-label="快捷文本指令" maxLength={512} value={text} disabled={!online}
         onChange={e => setText(e.target.value)} placeholder="输入指令，如「叠一层雨声」" />
-      <button type="button" className="voice-input" disabled={!online || phase === "sending"}
-        aria-label="按住说话" title="按住说话，松开发送" aria-pressed={phase === "listening"}
+      <button type="button" className="voice-input" disabled={!online} aria-label="按住说话"
+        title="按住说话，松开发送" aria-pressed={manual}
         onPointerDown={e => {
           if (e.button !== 0) return;
           e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
-          void start("manual");
+          startManual();
         }}
-        onPointerUp={releaseManual}
-        onPointerCancel={() => { if (current.current?.source === "manual") finish(current.current, "录音已取消"); }}
-        onClick={e => { if (e.detail === 0) { if (current.current) releaseManual(); else void start("manual"); } }}>
+        onPointerUp={releaseManual} onPointerCancel={() => setManual(false)}
+        onKeyDown={e => {
+          if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) startManual(); }
+        }}
+        onKeyUp={e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); releaseManual(); } }}
+        onClick={e => { if (e.detail === 0) { if (manual) releaseManual(); else startManual(); } }}>
         <Mic size={15} />
       </button>
       <button aria-label="发送指令" disabled={!text.trim() || !online}><Send size={14} /></button>
     </form>
     <label className="gaze-input">
-      <input type="checkbox" checked={auto} disabled={!online || arming}
-        onChange={() => void toggleAuto()} />注视自动拾音（Gaze-to-Talk）
+      <input type="checkbox" checked={alwaysOn} disabled={!online || gazeAuto}
+        onChange={e => { setMode(e.target.checked ? "always" : "off"); setMessage(""); }} />常开语音拾音
     </label>
-    {status && <p className="voice-status" role="status">{status}</p>}
+    <label className="gaze-input">
+      <input type="checkbox" checked={gazeAuto} disabled={!online}
+        onChange={e => { setMode(e.target.checked ? "gaze" : "always"); setMessage(""); }} />注视自动拾音（Gaze-to-Talk）
+    </label>
+    {hint && <p className="voice-status" role="status">{hint}</p>}
   </>;
 }

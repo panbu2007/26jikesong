@@ -69,27 +69,28 @@ def test_named_context_plasticity_dark_modulation_and_persistence(rig):
     machine.confirm(s.Activity.GAMING)
     say(machine, "播放")
     decision = say(machine, "以后看书给我放邓紫棋")
-    assert decision.persistence == "long_term" and decision.context_activity == "STUDY"
+    assert (decision.intent, decision.profile, decision.persistence, decision.context_activity) == (
+        "LONG_TERM_PREF", "rock_band", "long_term", "STUDY")
     state = machine.state
     assert state.current_profile == "epic_battle" and state.activity == "GAMING"
     assert weights(machine) == {("ANY", "piano_calm"): 0.23, ("ANY", "SILENCE"): 0.10,
-                                ("ANY", "gem_pop_rock"): 0.88, ("DARK", "gem_acoustic"): 0.82}
-    assert {e.to: e.origin for e in state.synapses if e.to.startswith("gem")} == {
-        "gem_acoustic": "light_modulated", "gem_pop_rock": "explicit_override"}
+                                ("ANY", "rock_band"): 0.88, ("DARK", "folk_acoustic"): 0.82}
+    assert {e.to: e.origin for e in state.synapses if e.to in ("folk_acoustic", "rock_band")} == {
+        "folk_acoustic": "light_modulated", "rock_band": "explicit_override"}
     machine.confirm(s.Activity.STUDY)
-    assert state.current_profile == "gem_pop_rock"
+    assert state.current_profile == "rock_band"
     machine.inject(s.MockPayload(lux=219))
-    assert state.current_profile == "gem_acoustic" and commands(messages, "CROSSFADE_TO")[-1]["duration_s"] == 1.5
+    assert state.current_profile == "folk_acoustic" and commands(messages, "CROSSFADE_TO")[-1]["duration_s"] == 1.5
     machine.inject(s.MockPayload(lux=220))
-    assert state.current_profile == "gem_pop_rock"
+    assert state.current_profile == "rock_band"
     summary = state.oled_state.save_prefs
-    assert summary["profiles"]["STUDY"] == "gem_pop_rock"
-    assert summary["dark_profiles"]["STUDY"] == "gem_acoustic" and summary["vol"] == 70
+    assert summary["profiles"]["STUDY"] == "rock_band"
+    assert summary["dark_profiles"]["STUDY"] == "folk_acoustic" and summary["vol"] == 70
     assert len(state.oled_state.model_dump_json().encode()) < 4096
     say(machine, "以后放钢琴")
     assert weights(machine)["ANY", "piano_calm"] == 0.68  # existing 0.23 + 0.45
-    assert weights(machine)["ANY", "gem_pop_rock"] == 0.31
-    assert weights(machine)["DARK", "gem_acoustic"] == 0.82
+    assert weights(machine)["ANY", "rock_band"] == 0.31
+    assert weights(machine)["DARK", "folk_acoustic"] == 0.82
     assert machine.memory.target(s.Activity.STUDY, s.LightLevel.DARK) == "piano_calm"
     say(machine, "以后放钢琴")
     assert weights(machine)["ANY", "piano_calm"] == 0.98
@@ -99,17 +100,17 @@ def test_named_context_plasticity_dark_modulation_and_persistence(rig):
 def test_explicit_light_scope_keeps_other_conditions(rig):
     machine, _ = rig
     say(machine, "以后白天看书放邓紫棋")
-    assert weights(machine)["BRIGHT", "gem_pop_rock"] == 0.88
+    assert weights(machine)["BRIGHT", "rock_band"] == 0.88
     before = weights(machine)["ANY", "piano_calm"]
     say(machine, "晚上看书保持安静")
     assert weights(machine)["DARK", "SILENCE"] == 0.88
-    assert weights(machine)["DARK", "gem_acoustic"] == 0.29
+    assert weights(machine)["DARK", "folk_acoustic"] == 0.29
     assert weights(machine)["ANY", "piano_calm"] == before
     say(machine, "播放")
     machine.inject(s.MockPayload(light_level="DARK"))
     assert machine.state.current_profile == "SILENCE" and not machine.state.playing
     machine.inject(s.MockPayload(light_level="BRIGHT"))
-    assert machine.state.current_profile == "gem_pop_rock" and machine.state.playing
+    assert machine.state.current_profile == "rock_band" and machine.state.playing
 
 
 @pytest.mark.parametrize("end", ["TRACK_FINISHED", "TRACK_SKIPPED_EARLY", "tap", "下一首"])
@@ -211,11 +212,11 @@ def test_explicit_preemption_and_immediate_silence(rig, mode):
     say(machine, "以后看书给我放邓紫棋")
     assert not machine.state.working_memory.active
     if mode == "PROD_MODE":
-        assert machine.state.current_profile == "upbeat_pop" and machine.state.next_track_profile == "gem_pop_rock"
+        assert machine.state.current_profile == "upbeat_pop" and machine.state.next_track_profile == "rock_band"
         before = persisted(machine)["synapses"]
         machine.inject(s.MockPayload(tap_action="double_tap"))
         assert persisted(machine)["synapses"] == before  # outgoing deck is still temporary
-    assert machine.state.current_profile == "gem_pop_rock" and machine.state.playing
+    assert machine.state.current_profile == "rock_band" and machine.state.playing
     say(machine, "先放一首光年之外")
     say(machine, "看书时保持安静")
     assert not machine.state.working_memory.active and machine.state.current_profile == "SILENCE"
@@ -319,10 +320,17 @@ def test_boundary_is_silent(rig, text):
 @pytest.mark.parametrize(("text", "intent", "field", "value"), [
     ("以后关灯看书放电音", "LONG_TERM_PREF", "light", "DARK"),
     ("以后办公听Lo-Fi", "LONG_TERM_PREF", "profile", "lofi_beats"),
+    ("以后写代码给我放 R&B", "LONG_TERM_PREF", "profile", "rnb_soul"),
+    ("放点说唱", "ONE_SHOT_PLAY", "profile", "hiphop_rap"),
+    ("来首民谣", "ONE_SHOT_PLAY", "profile", "folk_acoustic"),
+    ("摇滚", "ONE_SHOT_PLAY", "profile", "rock_band"),
+    ("换成古典钢琴", "ONE_SHOT_PLAY", "profile", "piano_calm"),
+    ("放木吉他弹唱", "ONE_SHOT_PLAY", "profile", "folk_acoustic"),
+    ("放邓紫棋的喜欢你", "ONE_SHOT_PLAY", "profile", "folk_acoustic"),
     ("看书时保持安静", "LONG_TERM_PREF", "profile", "SILENCE"),
     ("临时来首周杰伦", "ONE_SHOT_PLAY", "profile", "upbeat_pop"),
     ("先放一首光年之外", "ONE_SHOT_PLAY", "track", "光年之外"),
-    ("放首泡沫", "ONE_SHOT_PLAY", "profile", "gem_pop_rock"),
+    ("放首泡沫", "ONE_SHOT_PLAY", "profile", "rock_band"),
     ("来点木吉他", "ONE_SHOT_PLAY", "profile", "acoustic_jazz"),
     ("节奏再轻快一点", "TUNE_DIMENSION", "dimension", "ENERGY_UP"),
     ("燃一点", "TUNE_DIMENSION", "dimension", "ENERGY_UP"),

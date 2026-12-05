@@ -139,7 +139,8 @@ class VisionController:
             self.machine.snapshot()
 
     def request_scene(self, source: str):
-        if not self.live or self.latest is None or not self.remote.enabled:
+        sample = self.latest
+        if not self.live or sample is None or not self.remote.enabled:
             return
         gate = self.machine.gate
         if self.motion.moving or self.scene_job or not gate.reserve(self.state.mode):
@@ -151,20 +152,51 @@ class VisionController:
             return
         self.pending_scene = False
         self.state.vlm_status = "analyzing"
-        self.scene_job = asyncio.create_task(self._classify(self.latest.frame, self.camera.generation, source))
+        self.scene_job = asyncio.create_task(
+            self._classify(sample.frame, self.camera.generation, source, local_person=self._has_local_person(sample)))
 
-    async def _classify(self, frame, generation, source):
+    def _has_local_person(self, sample: VisionSample | None) -> bool:
+        if self.state.serial_connected and self.state.esp32.presence is True:
+            return True
+        if sample is None:
+            return False
+        if sample.hand is not None:
+            return True
+        if sample.face is None:
+            return False
+        face_x = sample.face[:, 0]
+        return float(face_x.max() - face_x.min()) / max(1, sample.frame.shape[1]) >= 0.08
+
+    def _observe_scene(self, result: SceneResult, source: str, *, present: bool) -> None:
+        activity = result.activity
+        message = f"{source}抽帧 · {activity} {result.confidence:.0%}"
+        if result.confidence < MIN_SCENE_CONFIDENCE:
+            self.state.vlm_status = "low_confidence"
+        elif activity == "NONE" or (activity == s.Activity.EMPTY and present):
+            if activity == s.Activity.EMPTY:
+                message += " · 本地检测到有人，已拦截 EMPTY，按 NONE 处理"
+            if self.state.activity == s.Activity.EMPTY:
+                target = self.machine.last_active_activity
+                self.machine.candidate(target, from_camera=True)
+                self.state.vlm_status = "ready"
+                message += f" · 有人回到主位置，等待驻留恢复 {target}"
+            else:
+                if self.machine.gate.from_camera:
+                    self.machine.candidate(None)
+                self.state.vlm_status = "holding"
+                message += f" · 有人在位，维持 {self.state.activity}"
+        else:
+            self.machine.candidate(activity, from_camera=True)
+            self.state.vlm_status = "ready"
+        self.machine.log("SLOW_BRAIN", message)
+
+    async def _classify(self, frame, generation, source, *, local_person: bool = False):
         try:
             result = await self.remote.infer(frame)
             if not self.live or self.camera.generation != generation or self.scene_job is not asyncio.current_task():
                 return
             if isinstance(result, SceneResult):
-                if result.confidence >= MIN_SCENE_CONFIDENCE:
-                    self.machine.candidate(result.activity, from_camera=True)
-                    self.state.vlm_status = "ready"
-                else:
-                    self.state.vlm_status = "low_confidence"
-                self.machine.log("SLOW_BRAIN", f"{source}抽帧 · {result.activity.value} {result.confidence:.0%}")
+                self._observe_scene(result, source, present=local_person or self._has_local_person(self.latest))
             else:
                 self.state.vlm_status = "unavailable"
             self.machine.snapshot()

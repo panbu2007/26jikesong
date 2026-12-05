@@ -5,13 +5,13 @@ import re
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Literal
-from unicodedata import normalize
 
 import httpx
 from pydantic import Field, model_validator
 
 from .. import schemas as s
 from ..config import Settings
+from ..voice.text import normalize_utterance
 from .chat_gateway import chat_object
 
 MAX_SAFE_INTEGER = 2**53 - 1  # Counters travel through JavaScript numbers in state snapshots.
@@ -49,8 +49,12 @@ class RouteDecision(s.Contract):
     def validate_command(self):
         intent = self.intent
         if intent == Intent.LONG_TERM_PREF:
-            if self.custom_query and self.profile is None:
-                self.profile = "upbeat_pop"
+            if self.custom_query:
+                genre = exact_genre(self.custom_query)
+                if genre:
+                    self.profile, self.custom_query = genre, None
+                elif self.profile is None:
+                    self.profile = exact_profile(self.custom_query) or "upbeat_pop"
             if self.profile is None:
                 raise ValueError("长期偏好需要声场")
             self.persistence = "long_term"
@@ -75,25 +79,35 @@ class RouteDecision(s.Contract):
         return self
 
 
+ENGLISH_CONTEXT = r"\b(?:when(?:ever)?|while)\s+(?:I(?:'m|\s+am)?\s+)?"
 SCENES = (
-    (s.Activity.STUDY, r"看书|读书|阅读|学习|我(?:先)?学|写字|书写|自习|复习|写作业|做题"),
-    (s.Activity.GAMING, r"游戏|手柄|电竞"),
-    (s.Activity.CODING, r"代码|编程|编码|办公|键盘|工作"),
-    (s.Activity.RELAX, r"休息|放松|靠椅|休闲"),
+    (s.Activity.STUDY, rf"看书|读书|阅读|学习|我(?:先)?学|写字|书写|自习|复习|写作业|做题|{ENGLISH_CONTEXT}(?:study|studying|reading|read)\b"),
+    (s.Activity.GAMING, rf"游戏|手柄|电竞|{ENGLISH_CONTEXT}(?:gaming|playing games)\b"),
+    (s.Activity.CODING, rf"代码|编程|编码|办公|键盘|工作|{ENGLISH_CONTEXT}(?:code|coding|work|working|programming)\b"),
+    (s.Activity.RELAX, rf"休息|放松|靠椅|休闲|{ENGLISH_CONTEXT}relax(?:ing)?\b"),
 )
-PROFILES = (
-    ("gem_pop_rock", r"邓紫棋|g\.?e\.?m\.?|光年之外|泡沫"),
-    ("gem_acoustic", r"不插电|弹唱|喜欢你|后会无期"),
-    ("upbeat_pop", r"周杰伦|晴天|稻香|流行|摇滚"),
-    ("piano_calm", r"钢琴|纯音乐|纯器乐|轻音乐"),
-    ("epic_battle", r"电子|电音|战斗配乐"),
-    ("acoustic_jazz", r"爵士|木吉他|原声吉他"),
-    ("lofi_beats", r"lo[-‐‑–]?fi|低保真"),
-    ("SILENCE", r"安静|静音|无声|不要放歌|不放音乐|别放音乐"),
+# Genre requests play the whole profile. Artist names and titles keep their original search text.
+_PROFILE_TERMS = (
+    ("rock_band", r"摇滚乐?|乐队|rock", r"邓紫棋|g\.?e\.?m\.?|光年之外|泡沫|五月天"),
+    ("folk_acoustic", r"民谣|不插电|原声弹唱|木吉他弹唱|弹唱|folk", r"赵雷|陈粒|宋冬野|喜欢你|后会无期|成都"),
+    ("rnb_soul", r"r\s*(?:&|and|n)?\s*b|rhythm and blues|节奏布鲁斯|灵魂乐|soul", r"陶喆|方大同|普通朋友|爱爱爱"),
+    ("hiphop_rap", r"说唱|饶舌|嘻哈|hip[-‐‑–\s]?hop|rap", r"蛋堡|夏之禹|gai周延"),
+    ("upbeat_pop", r"流行(?:音乐|乐)?|pop", r"周杰伦|林俊杰|晴天|稻香|江南"),
+    ("piano_calm", r"古典(?:钢琴|音乐)?|钢琴|纯音乐|纯器乐|轻音乐|classical(?: piano)?|piano", r"肖邦|久石让|坂本龙一"),
+    ("epic_battle", r"电子(?:音乐|乐)?|电音|edm|synth|electronic|战斗配乐", ""),
+    ("acoustic_jazz", r"爵士乐?|蓝调|指弹|木吉他|原声吉他|jazz|blues", ""),
+    ("lofi_beats", r"lo[-‐‑–\s]?fi|低保真|chillhop|轻节拍", ""),
+    ("SILENCE", r"安静|静音|无声|不要放歌|不放音乐|别放音乐", ""),
 )
+PROFILES = tuple((profile, f"{genre}|{names}" if names else genre) for profile, genre, names in _PROFILE_TERMS)
+PROFILE_PATTERN = re.compile(r"(?<![a-z])(?:" + "|".join(
+    f"(?P<{profile}>{pattern})" for profile, pattern in PROFILES
+) + r")(?![a-z])", re.I)
 DIGITS = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"〇": 0, "两": 2}
 NUMBER = r"(?:\d+|[零〇一二两三四五六七八九十百千万]+)"
-MUSIC_VERB = re.compile(rf"(?:播放|点播|放(?!松|慢)|听|来|点(?={NUMBER}首|首))(?:上|一曲|{NUMBER}首|首|点儿?)?")
+MUSIC_VERB = re.compile(rf"(?:播放|点播|换成|换到|放(?!松|慢)|听|来|点(?={NUMBER}首|首))(?:上|一曲|{NUMBER}首|首|点儿?)?"
+                        r"|\b(?:play|put on|listen to|switch to)\s+(?:some\s+)?", re.I)
+HABIT = re.compile(r"以后|今后|每次|总是|习惯|默认|记住|往后|\balways\b|\bfrom now on\b|\bby default\b", re.I)
 NAMED_REQUEST = re.compile(rf"^(?:请|给我|帮我|我想|先|临时|现在|这次)*(?:点播|(?:播放|点|放|听|来)(?:一曲|{NUMBER}首|首))")
 TIME = re.compile(rf"({NUMBER}|半)(个?小时|分钟|分(?!钟)|秒钟?)")
 TITLES = r"光年之外|晴天|泡沫|稻香|喜欢你|后会无期"
@@ -123,27 +137,44 @@ def number(value: str) -> int:
 
 
 def activity(text: str) -> s.Activity | None:
-    return next((scene for scene, pattern in SCENES if re.search(pattern, text)), None)
+    return next((scene for scene, pattern in SCENES if re.search(pattern, text, re.I)), None)
+
+
+def exact_profile(text: str) -> s.SoundTarget | None:
+    match = PROFILE_PATTERN.fullmatch(text.strip())
+    return match.lastgroup if match else None
+
+
+def exact_genre(text: str) -> s.SoundTarget | None:
+    return next((p for p, genre, _ in _PROFILE_TERMS
+                 if re.fullmatch(rf"(?:{genre})(?:音乐|歌曲|\s+music)?", text.strip(), re.I)), None)
 
 
 def music_query(utterance: str) -> str | None:
     # Keep Latin names, spaces and title punctuation intact for catalogue searches.
-    raw = normalize("NFKC", utterance).strip()
-    match = MUSIC_VERB.search(raw)
+    match = MUSIC_VERB.search(utterance)
     if not match:
         return None
-    query = raw[match.end():].strip(" ，。!?！、")
+    query = utterance[match.end():].strip(" ,，。.!?！、")
+    condition = re.search(r"\s+(?:when(?:ever)?|while)\s+", query, re.I)
+    if condition and activity(query[condition.start():]):
+        query = query[:condition.start()]
     query = re.sub(r"(?:听听|吧)$", "", query).strip()
     query = re.sub(r"的(?:歌曲|歌|音乐)$", "", query).strip(" 《》“”")
     return query if query and query not in ("歌", "音乐", "一首", "首歌", "点歌") else None
 
 
 def local_route(utterance: str) -> RouteDecision:
-    text = re.sub(r"\s+", "", normalize("NFKC", utterance).lower())
+    utterance = normalize_utterance(utterance)
+    text = re.sub(r"\s+", "", utterance.lower())
     reject = RouteDecision(intent=Intent.OUT_OF_SCOPE)
-    query = music_query(utterance)
-    requested = [(m.start(), profile) for profile, pattern in PROFILES for m in re.finditer(pattern, text)]
-    profile = max(requested)[1] if requested else None
+    habit = HABIT.search(utterance)
+    # A correction may mention the previous music before “以后”; search for the requested replacement.
+    query = (music_query(utterance[habit.end():]) if habit else None) or music_query(utterance)
+    matches = list(PROFILE_PATTERN.finditer(utterance))
+    profile = matches[-1].lastgroup if matches else None
+    if query and "《" not in utterance and exact_genre(query) not in (None, "SILENCE"):
+        query = None
     count = re.search(rf"({NUMBER})首", text)
     requested_count = number(count[1]) if count else 1
     if not 0 < requested_count <= MAX_SAFE_INTEGER:
@@ -154,7 +185,7 @@ def local_route(utterance: str) -> RouteDecision:
     if BOUNDARY.search(text):
         return reject
 
-    scene = activity(text)
+    scene = activity(utterance)
     closing = bool(re.search(OFF, text))
     if re.search(r"安静书房|交谈闪避|书房模式|对话闪避", text):
         return RouteDecision(intent=Intent.QUIET_DUCKING_MODE, enabled=not closing,
@@ -190,14 +221,11 @@ def local_route(utterance: str) -> RouteDecision:
     bright = re.search(r"亮光|明亮|白天|开灯|亮灯", text)
     light = "DARK" if dark else "BRIGHT" if bright else "ANY"
     temporary = re.search(r"临时|现在|这次|先放|先来|只听", text)
-    habit = re.search(r"以后|今后|每次|总是|习惯|默认|记住|往后", text)
     if not profile and re.search(r"不要歌词|无人声", text) and (habit or scene):
         profile = "lofi_beats" if scene == s.Activity.CODING else "piano_calm"
     if (profile or query) and (habit or ((scene or dark or bright) and not temporary)):
-        fixed = any(re.fullmatch(pattern, (query or "").casefold()) for _, pattern in PROFILES)
-        custom = query if (not fixed or query == "周杰伦" or re.fullmatch(TITLES, query or "")) and profile != "SILENCE" else None
         return RouteDecision(intent=Intent.LONG_TERM_PREF, context_activity=scene, light=light,
-                             profile=profile, custom_query=custom,
+                             profile=profile, custom_query=query if profile != "SILENCE" else None,
                              reply_tts="记住了，保持安静" if profile == "SILENCE" else "已记住听歌偏好")
 
     for dimension, pattern, reply in (
@@ -220,12 +248,13 @@ def local_route(utterance: str) -> RouteDecision:
     title = re.search(r"《([^》]+)》", utterance) or re.search(TITLES, text)
     track = (title.group(1) if title.lastindex else title.group()) if title else None
     track = query or track
-    standalone = any(re.fullmatch(pattern, text) for _, pattern in PROFILES)
-    requested_music = re.search(r"放|播放|点播|听|来|给我|我要|换成|换到|^点|临时", text)
+    standalone = exact_genre(utterance) or exact_profile(utterance)
+    requested_music = re.search(r"放|播放|点播|听|来|给我|我要|换成|换到|^点|临时", text) or MUSIC_VERB.search(utterance)
     if (profile or track or count) and (standalone or requested_music or text.startswith("《")):
         return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=profile, track=track,
                              track_count=requested_count, reply_tts="好，临时点播")
-    if re.search(r"播放|继续|恢复|开始放歌", text):
+    if re.search(r"播放|继续|恢复|开始放歌", text) or re.fullmatch(
+            r"(?:请|给我|帮我|现在|临时)*(?:放|听|来)首?(?:歌|音乐)吧?[。,.!?]*", text):
         return RouteDecision(intent=Intent.PLAYBACK_CONTROL, action="RESUME", reply_tts="继续播放")
     return reject
 
@@ -235,10 +264,16 @@ SYSTEM_PROMPT = (
     "闲聊、天气、百科、算术、笑话一律 OUT_OF_SCOPE，reply_tts 为空。其余回复为至多15字中文短句。"
     "长期习惯、看书时保持安静等有条件的偏好用 LONG_TERM_PREF，未限定光照用 ANY。"
     "context_activity 只填用户指定的活动，提醒休息中的休息不是指定活动。"
-    "任意歌手或曲风的长期偏好必须填 custom_query，保留歌手名或风格词，例如看书时放王菲的歌："
-    "LONG_TERM_PREF、STUDY、custom_query=王菲。没有专属声场时可用 upbeat_pop。"
-    "临时点歌用 ONE_SHOT_PLAY，track 填完整搜索词，保留用户点名的歌手及歌名。邓紫棋用 gem_pop_rock，不插电用 gem_acoustic，"
-    "周杰伦和晴天用 upbeat_pop。连续调节能量或人声用 TUNE_DIMENSION。"
+    "按中英文流派选 profile。古典钢琴/classical piano=piano_calm，爵士/jazz=acoustic_jazz，"
+    "Lo-Fi/轻节拍=lofi_beats，民谣/folk/不插电=folk_acoustic，R&B/soul=rnb_soul，流行/pop=upbeat_pop，"
+    "说唱/hip-hop/rap=hiphop_rap，摇滚/rock=rock_band，电子/EDM=epic_battle，安静偏好=SILENCE。"
+    "只指定标准流派时只填 profile。长期点名歌手、歌名或细分风格时，用 custom_query 保留检索词。"
+    "例如以后看书给我放邓紫棋用 LONG_TERM_PREF、STUDY、rock_band、custom_query=邓紫棋。"
+    "赵雷或喜欢你用 folk_acoustic，陶喆或方大同用 rnb_soul，周杰伦或晴天用 upbeat_pop。"
+    "看书时放王菲的歌用 LONG_TERM_PREF、STUDY、custom_query=王菲，未知流派可用 upbeat_pop。"
+    "临时点歌用 ONE_SHOT_PLAY，track 填点名的歌手及歌名。单说播放、继续、暂停或下一首用 PLAYBACK_CONTROL，"
+    "action 分别为 RESUME、RESUME、PAUSE、NEXT。"
+    "连续调节能量或人声用 TUNE_DIMENSION。"
     "雨声用 rain，柴火白噪音用 campfire，关闭环境音用 enabled=false。历史回播用 HISTORY_RECALL。"
     "专注计时单位为秒。安静书房交谈闪避开关用 QUIET_DUCKING_MODE。"
     + json.dumps(RouteDecision.model_json_schema(), ensure_ascii=False)
@@ -255,12 +290,13 @@ class LlmRouter:
 
     async def route(self, text: str, on_fallback: Callable[[], None] | None = None) -> RouteDecision:
         if self.remote_enabled:
+            text = normalize_utterance(text)
             try:
                 async with asyncio.timeout(6), httpx.AsyncClient(timeout=6, transport=self.transport) as client:
                     obj = await chat_object(client, self.settings, self.settings.LLM_MODEL, [
                         {"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}])
                     decision = RouteDecision.model_validate(obj)
-                    normalized = re.sub(r"\s+", "", normalize("NFKC", text))
+                    normalized = re.sub(r"\s+", "", text)
                     if BOUNDARY.search(normalized) and not NAMED_REQUEST.match(normalized):
                         return RouteDecision(intent=Intent.OUT_OF_SCOPE)
                     if decision.intent == Intent.LONG_TERM_PREF and not decision.custom_query:

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Clock3, Hand, Layers2, Radio, RotateCcw, Timer, Usb, Waypoints } from "lucide-react";
 import { useConsole } from "./useConsole";
 import { type Mock } from "./contracts";
@@ -22,19 +22,19 @@ function LocalClock() {
 }
 
 export default function App() {
-  const { state, library, logs, online, send, engine, rescan, notice, setNotice } = useConsole();
+  const { state, library, logs, online, send, engine, audioEnabled, rescan, notice, setNotice } = useConsole();
   const remaining = state?.focus_remaining_s;
   const timing = remaining != null && remaining > 0;
   const demo = state?.mode === "DEMO_MODE";
   const inject = (payload: Mock) => send({ type: "MOCK_INJECT", payload });
-  const submit = async (text: string) => {
+  const submit = useCallback(async (text: string) => {
     try {
       await engine.unlock();
     } catch {
       setNotice("本机音频输出未就绪");
     }
     return send({ type: "USER_UTTERANCE_TEXT", payload: { text } });
-  };
+  }, [engine, send, setNotice]);
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -143,6 +143,7 @@ export default function App() {
                 state={state}
                 library={library}
                 engine={engine}
+                audioEnabled={audioEnabled}
                 send={send}
                 online={online}
                 rescan={rescan}

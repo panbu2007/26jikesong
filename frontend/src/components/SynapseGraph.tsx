@@ -12,18 +12,20 @@ import {
 const sourceIds = ["STUDY", "GAMING", "CODING", "RELAX"] as const;
 const icons = [BookOpen, Gamepad2, Code2, Sofa];
 const targets: Target[] = [...profileIds, "SILENCE"];
-const fallbackNames = [
-  "轻柔钢琴",
-  "高燃电子",
-  "Lo-Fi 节拍",
-  "原声爵士",
-  "流行摇滚",
-  "不插电弹唱",
-  "轻快流行",
-  "静音守护",
-];
-const sy = (row: number) => 41 + row * 65,
-  ty = (row: number) => 20 + row * 34;
+const fallbackNames: Record<Target, string> = {
+  piano_calm: "古典 · 钢琴",
+  acoustic_jazz: "爵士 · 器乐",
+  lofi_beats: "Lo-Fi · 轻节拍",
+  folk_acoustic: "民谣 · 原声",
+  rnb_soul: "R&B · 律动",
+  upbeat_pop: "流行",
+  hiphop_rap: "说唱 · Hip-Hop",
+  rock_band: "摇滚",
+  epic_battle: "电子",
+  SILENCE: "静音守护",
+};
+const sy = (row: number) => 48 + row * 74,
+  ty = (row: number) => 24 + row * 30;
 
 export default function SynapseGraph({ state, library }: { state: Snapshot; library?: Library }) {
   const edges = state.synapses;
@@ -61,7 +63,7 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
         </div>
         <svg
           className="w-full"
-          viewBox="0 0 520 280"
+          viewBox="0 0 520 318"
           role="img"
           aria-label="海马体偏好图，连线宽度表示活动与声场之间的权重"
         >
@@ -129,16 +131,16 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
             const y = ty(i),
               selected = id === active?.to;
             const query = selected ? active?.custom_query : undefined;
-            const name = library?.profiles.find((p) => p.id === id)?.name || fallbackNames[i];
+            const name = library?.profiles.find((p) => p.id === id)?.name || fallbackNames[id];
             const label = query ? name + " · " + query : name;
             return (
               <g className={selected ? "target-node active" : "target-node"} key={id}>
                 <title>{label}</title>
-                <rect x="366" y={y - 12} width="146" height="25" rx="4" />
+                <rect x="366" y={y - 11.5} width="146" height="23" rx="4" />
                 <circle cx="366" cy={y} r="3.2" />
-                <text x="377" y={y + 4} className="svg-target">
-                  {Array.from(label).length > 11 ? Array.from(label).slice(0, 10).join("") + "…" : label}
-                </text>
+                <foreignObject x="377" y={y - 11} width="118" height="22">
+                  <div className="svg-target">{label}</div>
+                </foreignObject>
                 {selected && <circle cx="501" cy={y} r="2.5" />}
               </g>
             );

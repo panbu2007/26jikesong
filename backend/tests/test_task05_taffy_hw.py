@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from backend import schemas as s
 from backend.app import create_app
-from backend.brain.llm_router import Intent, LlmRouter
+from backend.brain.llm_router import Intent, LlmRouter, RouteDecision
 from backend.config import DATA_DIR, ROOT, Settings
 from backend.core import focus_timer, state_machine
 from backend.core.state_machine import StateMachine
@@ -22,7 +22,9 @@ from backend.hardware import serial_bridge
 from backend.hardware.serial_bridge import SerialBridge
 from backend.library_scanner import LibraryScanner
 from backend.memory.hippocampus import Hippocampus
+from backend.perception import scene_gate
 from backend.perception.controller import Accompaniment
+from backend.perception.fast_vision import VisionSample
 from backend.perception.gesture_reflex import HeldGesture
 from backend.perception.scene_gate import RemoteVision, SceneResult
 from firmware_esp32 import taffy_catalog as catalog
@@ -184,7 +186,7 @@ def test_light_attention_without_ultrasound_preserves_gaze_and_switches_sound(ma
     packet = s.Esp32Telemetry(event="ATTENTION_SPIKE", lux=120, light_level="DARK", vol=70, tap_action="none")
     machine.on_serial(packet, "COM11")
     assert packet.presence is None and packet.dist_cm is None and requests == ["ESP32 注意力"]
-    assert machine.state.playing and machine.state.gaze_active and machine.state.current_profile == "gem_acoustic"
+    assert machine.state.playing and machine.state.gaze_active and machine.state.current_profile == "folk_acoustic"
     assert machine.state.oled_state.taffy == "surprise"
 
 
@@ -283,6 +285,7 @@ def test_gateway_fences_and_single_format_retry(kind):
     if kind == "scene":
         prompt = first["messages"][0]["content"][0]["text"]
         assert first["model"] == "qwen3-vl-plus" and all(term in prompt for term in ("主座位", "路人", "EMPTY"))
+        assert '主位置有人但没有上述明确动作或道具事件时，必须输出 "NONE"，严禁输出 "EMPTY"' in prompt
 
 
 @pytest.mark.parametrize(("status", "expected_calls"), [(400, 2), (401, 1), (503, 1)])
@@ -296,12 +299,13 @@ def test_gateway_errors_stop_retrying(status, expected_calls):
     assert len(calls) == expected_calls
 
 
-def test_low_confidence_keeps_existing_candidate_and_dwell(machine, monkeypatch):
+@pytest.mark.parametrize("activity", ["EMPTY", "NONE"])
+def test_low_confidence_keeps_existing_candidate_and_dwell(machine, monkeypatch, activity):
     machine.candidate(s.Activity.CODING, from_camera=True)
     since = machine.gate.since
     vision = machine.vision
     machine.state.camera_active = True
-    results = iter([SceneResult(activity="EMPTY", confidence=0.649), SceneResult(activity="EMPTY", confidence=0.65)])
+    results = iter([SceneResult(activity=activity, confidence=0.649), SceneResult(activity="EMPTY", confidence=0.65)])
     async def infer(frame):
         return next(results)
     monkeypatch.setattr(vision.remote, "infer", infer)
@@ -313,6 +317,105 @@ def test_low_confidence_keeps_existing_candidate_and_dwell(machine, monkeypatch)
     assert machine.state.vlm_status == "low_confidence"
     asyncio.run(classify())
     assert machine.state.candidate_activity == "EMPTY" and machine.state.vlm_status == "ready"
+
+
+def scene_sample(*, face_width=None, hand=False):
+    frame = np.zeros((60, 100, 3), np.uint8)
+    face = None
+    if face_width is not None:
+        face = np.tile([50., 30., 0.], (468, 1))
+        face[[234, 454], 0] = [50 - face_width / 2, 50 + face_width / 2]
+    return VisionSample(time=0, seq=1, frame=frame, face=face, hand=np.zeros((21, 3)) if hand else None,
+                        gaze_active=False, frontal=False, yaw=None, pitch=None, pose=None, preview=None)
+
+
+@pytest.fixture
+def capture_scene(machine, clock, monkeypatch):
+    monkeypatch.setattr(scene_gate, "monotonic", lambda: clock[0])
+    vision = machine.vision
+    machine.state.camera_active = True
+
+    def capture(activity, confidence, sample, *, latest=None):
+        def provider(request):
+            if latest is not None:
+                vision.latest = latest  # A newer frame arrived while this request was in flight.
+            content = json.dumps({"activity": activity, "confidence": confidence})
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        vision.remote = RemoteVision(Settings(LLM_API_KEY="test"), httpx.MockTransport(provider))
+        vision.latest = sample
+
+        async def run():
+            await machine.handle(s.SceneCapture())
+            await vision.scene_job
+
+        asyncio.run(run())
+    return capture
+
+
+@pytest.mark.parametrize("from_camera", [True, False], ids=["camera-candidate", "manual-candidate"])
+def test_none_holds_activity_and_only_clears_camera_candidate(machine, clock, capture_scene, from_camera):
+    machine.confirm(s.Activity.GAMING)
+    machine.candidate(s.Activity.CODING, from_camera=from_camera)
+    since = machine.gate.since
+    clock[0] += 1
+    capture_scene("NONE", 0.91, scene_sample())
+    assert machine.state.activity == "GAMING" and machine.state.vlm_status == "holding"
+    if from_camera:
+        assert machine.state.candidate_activity is None and machine.state.candidate_progress == 0
+    else:
+        assert machine.state.candidate_activity == "CODING" and machine.gate.since == since
+
+
+@pytest.mark.parametrize(("captured", "latest", "port"), [
+    ({"face_width": 8}, {}, None), ({}, {"hand": True}, None), ({}, {}, "COM-test"),
+], ids=["face-at-8-percent-at-capture", "hand-at-reply", "connected-presence"])
+def test_local_presence_vetoes_empty_through_dwell(machine, clock, capture_scene, captured, latest, port):
+    machine.telemetry(machine.mock_telemetry.model_copy(update={"presence": True}), port)
+    machine.candidate(s.Activity.EMPTY, from_camera=True)
+    capture_scene("EMPTY", 0.95, scene_sample(**captured), latest=scene_sample(**latest))
+    assert machine.state.vlm_status == "holding" and machine.state.candidate_activity is None
+    clock[0] += machine.state.dwell_seconds
+    machine.tick()
+    assert machine.state.activity == "STUDY"
+
+
+@pytest.mark.parametrize(("face_width", "port", "presence"), [
+    (None, None, True), (7.9, None, True), (None, "COM-test", False), (7.9, "COM-test", None),
+], ids=["empty-frame", "background-face", "sensor-absent", "sensor-unknown"])
+def test_empty_without_local_presence_confirms_after_dwell(machine, clock, capture_scene, face_width, port, presence):
+    machine.telemetry(machine.mock_telemetry.model_copy(update={"presence": presence}), port)
+    capture_scene("EMPTY", 0.92, scene_sample(face_width=face_width))
+    assert machine.state.activity == "STUDY" and machine.state.candidate_activity == "EMPTY"
+    assert machine.state.vlm_status == "ready"
+    clock[0] += machine.state.dwell_seconds
+    machine.tick()
+    assert machine.state.activity == "EMPTY"
+
+
+@pytest.mark.parametrize("observation", ["NONE", "EMPTY"])
+def test_return_without_an_event_recovers_last_active_after_dwell(machine, clock, capture_scene, observation):
+    machine.confirm(s.Activity.GAMING)
+    capture_scene("EMPTY", 0.92, scene_sample())
+    clock[0] += machine.state.dwell_seconds
+    machine.tick()
+    assert machine.state.activity == "EMPTY"
+    clock[0] += scene_gate.COOLDOWN_SECONDS[machine.state.mode]
+    capture_scene(observation, 0.91, scene_sample(face_width=20))
+    assert machine.state.activity == "EMPTY" and machine.state.candidate_activity == "GAMING"
+    assert machine.gate.from_camera and machine.state.vlm_status == "ready"
+    clock[0] += machine.state.dwell_seconds
+    machine.tick()
+    assert machine.state.activity == "GAMING" and machine.state.candidate_activity is None
+
+
+def test_focus_and_reset_update_return_activity(machine):
+    assert machine.last_active_activity == s.Activity.STUDY
+    for activity in (s.Activity.CODING, s.Activity.EMPTY):
+        machine.focus(RouteDecision(intent=Intent.FOCUS_TIMER, action="START", seconds=60, context_activity=activity))
+    assert machine.state.activity == "EMPTY" and machine.last_active_activity == s.Activity.CODING
+    asyncio.run(machine.handle(s.ResetPriors()))
+    assert machine.last_active_activity == s.Activity.STUDY
 
 
 def test_board_phase_and_bytes_at_every_frame_boundary(monkeypatch):
