@@ -44,6 +44,7 @@ class OledComposer:
         self.strip, self.label = None, None
         self.last_anim = "none"
         self.frame, self.dark = 0, None
+        self._taffy = None
         self.gestures = HandGesturePlayer()
         self.eyes = roboeyes.RoboEyes(self.fb, 128, 42, frame_rate=25, on_show=self._present)
         self.eyes.eyes_width(30, 30)
@@ -81,8 +82,28 @@ class OledComposer:
             self.eyes.laugh()
         return True
 
+    def _ensure_taffy(self):
+        if self._taffy is False:
+            return None
+        if self._taffy is None:
+            try:
+                from taffy_face import TaffyFace
+                self._taffy = TaffyFace()
+            except (OSError, ImportError):
+                self._taffy = False
+                return None
+        return self._taffy
+
     def apply(self, payload):
+        previous_face = self.state.get("taffy") or "none"
         self.state.update(payload)
+        if "taffy" in payload:
+            expr = payload.get("taffy") or "none"
+            if expr != "none" and expr != previous_face:
+                face = self._ensure_taffy()
+                if not face or not face.set(expr):
+                    expr = "none"
+            self.state["taffy"] = expr
         anim = payload.get("one_shot_anim", "none")
         if anim != self.last_anim:
             if self.gestures.supports(anim):
@@ -107,6 +128,12 @@ class OledComposer:
     def _present(self, eyes):
         self.frame += 1
         fb, state = self.fb, self.state
+        expr = state.get("taffy") or "none"
+        if expr != "none":
+            face = self._ensure_taffy()
+            if face and face.name == expr and face.blit(fb):
+                self.display.present()
+                return
         if state.get("rain_overlay"):
             for i in range(9):
                 y = (self.frame * 2 + i * 13) % 42

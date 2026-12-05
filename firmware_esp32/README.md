@@ -25,3 +25,41 @@
 主循环用同一个 USB REPL 串口，115200 波特，按 LF 分帧。板端约 10 Hz 采样环境，每 500 ms 发送一次完整心跳。环境状态变化和交互事件即时发送。主机约 12 Hz 下发 OLED 状态，单次动画按事件触发。中文曲名用 uFont 的 BMFont 从 `/vendor/unifont-14-12917-16.v3.bmf` 按需读字，渲染后缓存像素并滚动显示。
 
 在网页注入 `SYNAPSE_WINK` 或 `AMBIENT_RAIN` 可检查下行。「传感器遥测」显示光敏 ADC、旋钮计数、音量、按键和触摸状态。旋钮调音量，启用网页自动拾音后按下旋钮可触发语音，金属触摸单击暂停或恢复、双击切歌。返回 Thonny 自检前，请先在启动服务的 PowerShell 按 Ctrl+C 释放串口。
+
+## 塔菲表情
+
+13 个表情各有 16 帧，共 208 帧。每帧都是 128×64 的单色位图。在 GitHub 上可直接看动图，下载仓库后也可在本地预览页切换表情与原尺寸。[GitHub 动画索引](preview/README.md) · [本地轮播页](preview/index.html) · [Grok 原版、上一版和这次的同步对照](preview/motion-comparison.gif)
+
+| 名字 | 输入 |
+| --- | --- |
+| 平静 | `idle` / `平静` |
+| 笑 | `smile` / `笑` |
+| 生气 | `angry` / `生气` |
+| 哭 | `cry` / `哭` |
+| 委屈 | `pout` / `委屈` |
+| 惊讶 | `surprise` / `惊讶` |
+| 喜欢 | `love` / `喜欢` |
+| 晕 | `dizzy` / `晕` |
+| 眨眼 | `wink` / `眨眼` |
+| 害羞 | `shy` / `害羞` |
+| 好 | `ok` / `好` / `好的` / 👌 |
+| 敬礼 | `salute` / `敬礼` / `收到` / 🫡 |
+| 嘘 | `shush` / `嘘` / `安静` / `donk` / 🤫 |
+
+每个表情有四幅动作原画。笑先含胸憋住，再仰头摊手露齿。哭会缩肩抬手、仰头大哭，再擦脸回落。敬礼的手经过脸颊扫到眉侧，放下时经过半高的位置。原画按同一横纵比例缩放，镜片、眼睛、嘴、衣领和手腕分别跟踪。额前的心形发光点、笑脸牙缝、星形瞳光和 👌 指圈按原生像素单独绘制。[原画和提示词](art/taffy/keyposes/README.md) · [原有表情总览](preview/old-new-qa.png) · [每段四个关键姿势](preview/existing-motion.png) · [彩色设定与像素对照](preview/gesture-designs.png)
+
+动态对照中，左列取自项目提交 `099d6ac`，中列是本次修改前的 80 帧版本，右列直接取自当前打包的预览。三列沿用各自的帧时长，以同一时钟每 40 ms 采样一次，显示比例相同。
+
+`taffy_frames.bin` 按 `taffy_catalog.py` 的顺序拼接。每帧为 1024 字节的 `MONO_VLSB`，每个字节的 bit0 对应该页最上一行。播放器和 GIF 共用每一帧的停留时间。
+
+[原生帧目录](art/taffy/frames)按表情存放独立的 128×64 PNG。改好一帧后，在项目根目录运行以下命令即可重新打包和导出预览，需要 Python 和 Pillow。
+
+```bash
+python3 firmware_esp32/tools/gen_taffy_frames.py
+```
+
+需要从四格原画重新生成所有帧时，执行 `python3 firmware_esp32/tools/gen_taffy_frames.py --redraw`。重绘另外需要 NumPy 和 `opencv-python-headless`，会覆盖原生帧目录里的同名 PNG。三个手势的透明原图与生成提示词存放在[彩色设定目录](art/taffy/concepts/README.md)。
+
+更新开发板时，将本目录的 `taffy_catalog.py`、`taffy_face.py`、`taffy_frames.bin`、`taffy_demo.py` 和 `oled_composer.py` 一起传到设备根目录。显示驱动和接线见本页上方。在 Thonny 打开 `taffy_demo.py` 并按 F5，默认每 2.8 秒切换。在 Shell 输入上表中的名字可锁定动画，输入 `循环` 恢复轮播。
+
+主程序跑着时，也可以往串口发一行带 `oled_cue` 的 JSON，例如 `{"oled_cue":"IDLE_BREATH","taffy":"cry"}`。`taffy` 为 `none` 时回到原来的眼神和底栏。主机如果每帧都下发状态且不带 `taffy` 字段，板子会保持上一次的表情。
