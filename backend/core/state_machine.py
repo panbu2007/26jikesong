@@ -95,11 +95,11 @@ class StateMachine:
 
     def bind_track_edge(self) -> None:
         state = self.state
+        edge = self.memory.preferred_edge(state.activity, state.light_level)
+        state.preferred_profile = edge.to if edge else "SILENCE"
         self.track_edge = None
-        if not self.temporary_playback:
-            edge = self.memory.preferred_edge(state.activity, state.light_level)
-            if edge and edge.to == state.current_profile:
-                self.track_edge = (edge.from_activity, edge.light, edge.to)
+        if not self.temporary_playback and edge and edge.to == state.current_profile:
+            self.track_edge = (edge.from_activity, edge.light, edge.to)
 
     def remember_playback(self) -> None:
         state = self.state
@@ -138,6 +138,8 @@ class StateMachine:
 
     def choose_context(self, *, force: bool = False, immediate: bool = False) -> None:
         state = self.state
+        edge = self.memory.preferred_edge(state.activity, state.light_level)
+        state.preferred_profile = edge.to if edge else "SILENCE"
         target = self.memory.target(state.activity, state.light_level)
         if target == state.current_profile and not force:
             state.next_track_profile = state.next_track = None
@@ -178,13 +180,15 @@ class StateMachine:
         self.audio("SET_DUCKING", gain=0.2 if enabled else 1, duration_s=0.25)
         self.cue("WAKE_GAZE" if enabled else "IDLE_BREATH")
 
-    def reinforce(self, delta: float) -> None:
+    def reinforce(self, delta: float) -> bool:
         if self.track_edge and self.state.playing and not self.state.working_memory.active:
             edge = self.memory.reinforce(self.track_edge, delta)
             if edge:
                 self.sync_memory()
                 self.save_prefs()
                 self.log("SLOW_BRAIN", f"{edge.to} · 反馈 {delta:+.2f} → {edge.weight:.2f}")
+                return True
+        return False
 
     def next(self, feedback: float = 0) -> None:
         state = self.state
@@ -214,8 +218,9 @@ class StateMachine:
             self.volume_baseline = min(before, after)
         self.last_volume_turn = now
         if after - self.volume_baseline > 10 and now - self.last_volume_reward >= 5:
-            self.volume_baseline, self.last_volume_reward = after, now
-            self.reinforce(0.03)
+            self.volume_baseline = after
+            if self.reinforce(0.03):
+                self.last_volume_reward = now
 
     def tap(self, action: s.TapAction) -> None:
         if action == "single_tap":
@@ -337,7 +342,9 @@ class StateMachine:
             was_temporary = state.working_memory.active
             self.memory.override(scene, decision.light, decision.profile, clear_working=applies)
             self.sync_memory()
-            if applies:
+            if applies and decision.profile == "SILENCE" and decision.light in ("ANY", state.light_level):
+                self.select("SILENCE", None)
+            elif applies:
                 self.choose_context(force=was_temporary)
             self.save_prefs()
             cue = "SHUSH_LOCK" if applies and state.current_profile == "SILENCE" else "SYNAPSE_WINK"
@@ -361,13 +368,16 @@ class StateMachine:
         elif intent == Intent.AMBIENT_CONTROL:
             state.ambient_layer = decision.ambient_layer if decision.enabled else None
             state.rain_enabled = state.ambient_layer == "rain"
-            self.cue("AMBIENT_RAIN" if state.rain_enabled else "IDLE_BREATH", decision.reply_tts)
+            ambient_cue = {"rain": "AMBIENT_RAIN", "campfire": "TUNE_HAPPY", None: "IDLE_BREATH"}
+            self.cue(ambient_cue[state.ambient_layer], decision.reply_tts)
             self.audio("SET_AMBIENT", enabled=bool(state.ambient_layer), ambient_layer=state.ambient_layer)
         elif intent == Intent.HISTORY_RECALL:
-            records = reversed(state.playback_history)
-            record = next((r for r in records if decision.context_activity is None
-                           or r.activity == decision.context_activity), None)
-            if record:
+            matches = [r for r in reversed(state.playback_history) if decision.context_activity is None
+                       or r.activity == decision.context_activity]
+            if matches:
+                # “刚才” prefers the previous performance when this scene is still playing.
+                current = state.playing and self.history_key and self.history_key[0] == state.playback_revision
+                record = matches[1] if current and matches[0] is state.playback_history[-1] and len(matches) > 1 else matches[0]
                 self.one_shot(record.profile, record.track, "情景回溯 · " + record.activity.value)
                 self.cue("SYNAPSE_WINK", decision.reply_tts)
             else:
@@ -394,8 +404,8 @@ class StateMachine:
         else:
             self.cue("BOUNDARY_CONFUSED", "专注桌面声场陪伴")
 
-    async def utterance(self, text: str) -> RouteDecision:
-        context = self.state.activity
+    async def utterance(self, text: str, context: s.Activity | None = None) -> RouteDecision:
+        context = context or self.state.activity
         async with self.route_lock:
             if self.router.remote_enabled:
                 self.cue("THINKING")
@@ -429,6 +439,9 @@ class StateMachine:
         elif isinstance(message, s.TrackEvent):
             # Two listening tabs can finish the same file. Credit that playback only once.
             if data.playback_revision is not None and data.playback_revision != self.state.playback_revision:
+                self.snapshot()
+                return
+            if data.event == "TRACK_FINISHED" and not self.state.playing:
                 self.snapshot()
                 return
             feedback = 0.05 if data.event == "TRACK_FINISHED" else (-0.12 if data.elapsed_s < 15 else 0)

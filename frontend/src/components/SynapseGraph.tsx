@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { BookOpen, Code2, Gamepad2, GitFork, Moon, Network, Sofa, Sun } from "lucide-react";
 import {
   activityNames,
@@ -25,8 +26,19 @@ const sy = (row: number) => 41 + row * 65,
   ty = (row: number) => 20 + row * 34;
 
 export default function SynapseGraph({ state, library }: { state: Snapshot; library?: Library }) {
-  const edges = state.synapses.filter((e) => e.light === "ANY" || e.light === state.light_level);
-  const active = edges.filter((e) => e.from === state.activity).sort((a, b) => b.weight - a.weight)[0];
+  const edges = state.synapses;
+  const active = edges.filter((e) => e.from === state.activity && (e.light === "ANY" || e.light === state.light_level)
+      && (!state.preferred_profile || e.to === state.preferred_profile))
+    .sort((a, b) => Number(b.light === state.light_level) - Number(a.light === state.light_level) || b.weight - a.weight)[0];
+  const newest = edges.reduce((last, e) => e.updated_at.includes("T") && e.updated_at > last ? e.updated_at : last, "");
+  const [highlight, setHighlight] = useState("");
+  useEffect(() => {
+    const remaining = Date.parse(newest) + 4500 - Date.now();
+    if (!(remaining > 0)) return setHighlight("");
+    setHighlight(newest);
+    const timer = window.setTimeout(() => setHighlight(""), remaining);
+    return () => clearTimeout(timer);
+  }, [newest]);
   const LightIcon = state.light_level === "DARK" ? Moon : Sun;
   return (
     <section className="panel graph-panel">
@@ -39,6 +51,9 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
           <GitFork size={13} /> {state.synapses.length} 条突触
         </span>
       </header>
+      {state.working_memory.active && <div className="working-takeover" role="status">
+        短期工作记忆临时接管中（不改写长期突触）
+      </div>}
       <div className="graph-surface">
         <div className="graph-axis">
           <span>活动稳态 × 光照</span>
@@ -50,35 +65,41 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
           role="img"
           aria-label="海马体偏好图，连线宽度表示活动与声场之间的权重"
         >
-          {edges.map((edge, i) => {
+          {edges.map((edge) => {
             const start = sourceIds.indexOf(edge.from as Exclude<Activity, "EMPTY">),
               end = targets.indexOf(edge.to);
             if (start < 0 || end < 0) return null;
             const a = sy(start),
               b = ty(end),
-              selected = edge === active;
-            const path = "M 143 " + a + " C 230 " + a + " 288 " + b + " 365 " + b;
+              selected = edge === active,
+              updated = edge.updated_at === highlight,
+              dark = edge.light === "DARK";
+            const bend = dark ? 16 : edge.light === "BRIGHT" ? -16 : 0;
+            const path = "M 143 " + a + " C 230 " + (a + bend) + " 288 " + (b + bend) + " 365 " + b;
+            const badgeX = dark ? 286 : 245;
+            const badgeY = dark ? a * 0.27 + b * 0.73 + bend * 0.66 : (a + b) / 2 + bend * 0.75;
             return (
-              <g key={edge.from + edge.light + edge.to + i}>
+              <g key={edge.from + edge.light + edge.to} className={updated ? "edge-updated" : ""}>
                 <title>
                   {edge.from} × {edge.light} → {edge.to} · {edge.weight}
                 </title>
                 <path
                   d={path}
                   fill="none"
-                  stroke={selected ? "#c2ed83" : "#657c70"}
-                  opacity={selected ? 1 : 0.77}
+                  stroke={updated ? "#e7b879" : selected ? "#c2ed83" : "#718878"}
+                  strokeDasharray={dark ? "5 4" : undefined}
+                  opacity={selected || updated ? 1 : 0.7}
                   strokeWidth={0.65 + edge.weight * 3.8}
                 />
-                {selected && (
-                  <circle r="3" fill="#e2ffc0" className="signal-pulse">
-                    <animateMotion dur="3s" repeatCount="indefinite" path={path} />
+                {(updated || (selected && !state.working_memory.active)) && (
+                  <circle r={updated ? 4 : 3} fill={updated ? "#f9d29f" : "#e2ffc0"} className="signal-pulse">
+                    <animateMotion dur={updated ? "0.8s" : "3s"} repeatCount="indefinite" path={path} />
                   </circle>
                 )}
-                {selected && (
-                  <g transform={"translate(251," + (a + b) / 2 + ")"}>
-                    <rect x="-18" y="-9" width="36" height="17" rx="3" fill="#242e21" />
-                    <text className="svg-code" textAnchor="middle" y="3" fill="#ceeb9c">
+                {(selected || updated) && (
+                  <g transform={"translate(" + badgeX + "," + badgeY + ")"}>
+                    <rect x="-17" y="-9" width="34" height="17" rx="3" fill={updated ? "#433321" : "#242e21"} />
+                    <text className="svg-code" textAnchor="middle" y="3" fill={updated ? "#ffdcad" : "#ceeb9c"}>
                       {edge.weight.toFixed(2)}
                     </text>
                   </g>
@@ -128,6 +149,7 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
           <LightIcon size={12} />
           {state.light_level === "BRIGHT" ? "明亮" : "暗光"}
         </span>
+        {edges.some(e => e.light === "DARK") && <span><i className="dark-edge" />暗光专属</span>}
         <span>
           <i className="weight-line" />
           线宽 ∝ 权重

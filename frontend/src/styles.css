@@ -219,7 +219,26 @@ h1 {
 }
 .global-actions {
   gap: 10px;
+  flex-wrap: wrap;
 }
+.focus-toggle, .focus-strip, .focus-strip > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.focus-toggle {
+  min-height: 29px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.focus-toggle[aria-pressed="true"], .focus-strip { color: var(--lime); }
+.focus-strip {
+  margin: -2px 0 14px;
+  font-size: 12px;
+  gap: 12px;
+}
+.focus-strip progress { flex: 1; height: 4px; accent-color: var(--lime); }
+.focus-strip time { font: 12px var(--mono); }
 .mode-group {
   background: #111412;
   border: 1px solid var(--line);
@@ -551,6 +570,19 @@ footer {
   font-size: 10px;
   letter-spacing: 0.05em;
 }
+.working-takeover {
+  margin: 0 12px 9px;
+  padding-left: 8px;
+  border-left: 2px solid var(--amber);
+  color: var(--amber);
+  font-size: 12px;
+}
+.dark-edge { width: 18px; border-top: 2px dashed #91a08f; }
+.edge-updated > path { animation: edge-flash 0.8s ease-in-out infinite alternate; }
+@keyframes edge-flash {
+  from { stroke-opacity: 0.6; }
+  to { stroke-opacity: 1; }
+}
 .graph-surface > svg {
   display: block;
 }
@@ -748,6 +780,7 @@ footer {
   padding: 10px 15px;
   border-top: 1px solid var(--line);
   justify-content: flex-start;
+  flex-wrap: wrap;
 }
 .player-tools label {
   min-width: 0;
@@ -787,6 +820,7 @@ select {
 .rain-button {
   margin-left: auto;
 }
+.fire-button { margin-left: 0; }
 .on.preview-button,
 .on.rain-button {
   color: var(--lime);
@@ -905,6 +939,26 @@ select {
   padding: 4px;
   color: var(--lime);
 }
+.command .voice-input {
+  touch-action: none;
+  user-select: none;
+  color: var(--muted);
+  border-right: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.voice-input[aria-pressed="true"] { color: var(--amber); background: #342c22; }
+.voice-status { margin: -5px 15px 10px; color: var(--muted); font-size: 11px; }
+.script-drawer { border-top: 1px solid var(--line); padding: 8px 15px; font-size: 11px; }
+.script-drawer summary { cursor: pointer; color: var(--muted); }
+.script-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 0 2px; }
+.script-chips button {
+  padding: 3px 7px;
+  color: #ccd6c8;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: #242a24;
+}
+.script-chips button:hover:enabled { border-color: #7e916b; }
 .drawer-toggle {
   width: 100%;
   text-align: left;

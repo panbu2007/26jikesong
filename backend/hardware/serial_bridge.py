@@ -74,9 +74,10 @@ class SerialBridge:
                             # ASCII escaping also works on MicroPython ports exposing a text-only REPL stream.
                             data = json.dumps(oled.model_dump(mode="json"), ensure_ascii=True,
                                               separators=(",", ":")).encode("ascii") + b"\n"
+                            prefs_on_wire = oled.save_prefs
                             await asyncio.to_thread(handle.write, data)
-                            if oled.save_prefs is not None:
-                                sent_prefs = oled.save_prefs
+                            if prefs_on_wire is not None:
+                                sent_prefs = prefs_on_wire
                             sent_revision, next_tx = revision, monotonic() + 1 / 12
                         await asyncio.sleep(0.008)
                 except (OSError, serial.SerialException):

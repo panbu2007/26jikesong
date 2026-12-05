@@ -55,6 +55,7 @@ function draw(
     rect(63, 23, 2, 4, BLACK);
   }
   rect(1, 45, 87 * (state.focus_progress ?? state.vol / 100), 1);
+  if (state.focus_progress != null) rect(0, 0, 128 * state.focus_progress, 1);
   if (state.oled_cue === "FOCUS_TIMER") {
     rect(2, 3, 8, 1);
     rect(2, 10, 8, 1);

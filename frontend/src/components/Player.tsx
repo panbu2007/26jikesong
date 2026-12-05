@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   AudioLines,
   CloudRain,
+  Flame,
   Headphones,
   Pause,
   Play,
@@ -113,11 +114,11 @@ export default function Player({ state, library, engine, online, send, rescan, w
           disabled={!online || state.current_profile === "SILENCE"}
           onClick={() => {
             const elapsed_s = engine.elapsed();
-            if (state.playing && elapsed_s < 15 && engine.enabled)
+            if (state.playing && engine.enabled)
               send({
                 type: "TRACK_EVENT",
                 payload: {
-                  event: "TRACK_SKIPPED_EARLY",
+                  event: elapsed_s < 15 ? "TRACK_SKIPPED_EARLY" : "TRACK_SKIPPED",
                   elapsed_s,
                   playback_revision: state.playback_revision,
                 },
@@ -167,6 +168,15 @@ export default function Player({ state, library, engine, online, send, rescan, w
         >
           <CloudRain />
           雨声
+        </button>
+        <button
+          className={"rain-button fire-button " + (state.ambient_layer === "campfire" ? "on" : "")}
+          disabled={!online}
+          aria-pressed={state.ambient_layer === "campfire"}
+          onClick={() => void withAudio(() => utter(state.ambient_layer === "campfire" ? "关闭篝火" : "叠加壁炉柴火声"))}
+        >
+          <Flame />
+          壁炉
         </button>
       </div>
     </section>

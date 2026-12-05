@@ -20,6 +20,7 @@ export class WebAudioEngine {
   private music?: GainNode;
   private analyser?: AnalyserNode;
   private active?: Playing;
+  private playbackRevision?: number;
   private rest?: { key: string; seconds: number };
   private ambient?: Voice;
   private ambientKey?: string;
@@ -257,10 +258,14 @@ export class WebAudioEngine {
       this.duck = duck;
       this.mixMusic();
     }
+    if (this.playbackRevision !== state.playback_revision) {
+      this.rest = undefined;
+      this.playbackRevision = state.playback_revision;
+    }
     if (state.playing && profile) this.deck(profile, state.current_track, 1.5);
     else if (this.active) {
-      this.rest = { key: this.active.key, seconds: this.elapsed() };
-      this.retire(this.active.voice);
+      if (profile) this.rest = { key: this.active.key, seconds: this.elapsed() };
+      this.retire(this.active.voice, 0.25);
       this.active = undefined;
     }
     const muted = state.oled_state.privacy_lock || state.current_profile === "SILENCE";
@@ -268,10 +273,10 @@ export class WebAudioEngine {
     this.monitorConversation(state.study_quiet_ducking && state.playing && !muted);
   }
 
-  private mixMusic() {
+  private mixMusic(ceiling = 1, duration = 0.2) {
     if (!this.ctx || !this.music) return;
-    const gain = Math.min(this.duck, this.audition ? 0.12 : 1, this.feedbackSounding || this.conversation ? 0.2 : 1);
-    ramp(this.music.gain, gain, this.ctx.currentTime, 0.2);
+    const gain = Math.min(ceiling, this.duck, this.audition ? 0.12 : 1, this.feedbackSounding || this.conversation ? 0.2 : 1);
+    ramp(this.music.gain, gain, this.ctx.currentTime, duration);
   }
 
   private monitorConversation(enabled: boolean) {
@@ -398,9 +403,9 @@ export class WebAudioEngine {
     } else if (cmd.command === "PLAY_TTS_OR_CHIME") {
       void this.feedbackAudio(cmd);
     } else if (cmd.command === "SET_DUCKING" && cmd.gain != null) {
-      ramp(this.music!.gain, Math.min(cmd.gain, this.feedbackSounding ? 0.2 : 1), this.ctx!.currentTime, cmd.duration_s);
+      this.mixMusic(cmd.gain, cmd.duration_s);
     }
-    // Pause, resume, ducking, ambient and queue are reconciled by the accompanying snapshot.
+    // Playback and persistent mixer settings are reconciled by the accompanying snapshot.
   }
 
   preview(profile: Profile, done: () => void) {

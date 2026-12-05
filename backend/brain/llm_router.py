@@ -13,6 +13,8 @@ from pydantic import Field, model_validator
 from .. import schemas as s
 from ..config import Settings
 
+MAX_SAFE_INTEGER = 2**53 - 1  # Counters travel through JavaScript numbers in state snapshots.
+
 
 class Intent(StrEnum):
     LONG_TERM_PREF = "LONG_TERM_PREF"
@@ -32,13 +34,13 @@ class RouteDecision(s.Contract):
     light: s.LightLevel | Literal["ANY"] = "ANY"
     persistence: Literal["long_term", "one_shot"] | None = None
     profile: s.SoundTarget | None = None
-    track: str | None = Field(default=None, max_length=256)
-    track_count: int = Field(default=1, ge=1)
+    track: str | None = Field(default=None, max_length=512)
+    track_count: int = Field(default=1, ge=1, le=MAX_SAFE_INTEGER)
     dimension: Literal["ENERGY_UP", "ENERGY_DOWN", "VOCAL_ON", "VOCAL_OFF"] | None = None
     ambient_layer: s.AmbientId | None = None
     enabled: bool | None = None
     action: Literal["PAUSE", "RESUME", "NEXT", "VOLUME_UP", "VOLUME_DOWN", "START", "CANCEL"] | None = None
-    seconds: int | None = Field(default=None, gt=0)
+    seconds: int | None = Field(default=None, gt=0, le=MAX_SAFE_INTEGER)
     reply_tts: str = ""
 
     @model_validator(mode="after")
@@ -49,7 +51,7 @@ class RouteDecision(s.Contract):
                 raise ValueError("长期偏好需要声场")
             self.persistence = "long_term"
         elif intent == Intent.ONE_SHOT_PLAY:
-            if self.profile == "SILENCE" or not (self.profile or self.track):
+            if self.profile == "SILENCE" or not (self.profile or self.track or "track_count" in self.model_fields_set):
                 raise ValueError("点播需要曲目或声场")
             self.persistence = "one_shot"
         elif intent == Intent.TUNE_DIMENSION and not self.dimension:
@@ -70,7 +72,7 @@ class RouteDecision(s.Contract):
 
 
 SCENES = (
-    (s.Activity.STUDY, r"看书|读书|阅读|学习|写字|书写|自习|复习|写作业|做题"),
+    (s.Activity.STUDY, r"看书|读书|阅读|学习|我(?:先)?学|写字|书写|自习|复习|写作业|做题"),
     (s.Activity.GAMING, r"游戏|手柄|电竞"),
     (s.Activity.CODING, r"代码|编程|编码|办公|键盘|工作"),
     (s.Activity.RELAX, r"休息|放松|靠椅|休闲"),
@@ -90,7 +92,9 @@ NUMBER = r"(?:\d+|[零〇一二两三四五六七八九十百千万]+)"
 TIME = re.compile(rf"({NUMBER}|半)(个?小时|分钟|分(?!钟)|秒钟?)")
 TITLES = r"光年之外|晴天|泡沫|稻香|喜欢你|后会无期"
 OFF = r"关掉|关闭|取消|停止|停掉|不要|去掉|撤掉|关了|关上|关.{0,2}声"
-BOUNDARY = re.compile(r"天气|气温|百科|新闻|股票|股价|笑话|算术|计算一下|聊聊天|陪我聊|下雨吗|会下雨|"
+BOUNDARY = re.compile(r"天气|气温|百科|新闻|股票|股价|笑话|算术|计算一下|聊聊天|陪我聊|下雨了?[吗没]|会下雨|下不下雨|"
+                      r"(?:今天|明天|后天|外面).{0,10}(?:是|会是|是不是)(?:晴天|阴天|多云)|"
+                      r"是谁|是什么|什么是|为什么|多大了|几岁|哪年|出生|的历史|多少钱|发明|介绍一下|讲讲|起源于|"
                       r"(?:\d+|[一二三四五六七八九十]+)[加减乘除+\-*/×÷](?:\d+|[一二三四五六七八九十]+)")
 
 
@@ -134,10 +138,10 @@ def local_route(utterance: str) -> RouteDecision:
         seconds = 0
         for amount, unit in durations:
             scale = 3600 if "小时" in unit else 60 if "分" in unit else 1
-            seconds += int((0.5 if amount == "半" else number(amount)) * scale)
+            seconds += scale // 2 if amount == "半" else number(amount) * scale
         if not durations and re.search(r"开启|开始|打开|启动", text):
             seconds = 25 * 60
-        if seconds > 0:
+        if 0 < seconds <= MAX_SAFE_INTEGER:
             work = re.split(r"(?:到点|然后|后)?(?:提醒|叫我|喊我)|后休息", text)[0]
             return RouteDecision(intent=Intent.FOCUS_TIMER, action="START", seconds=seconds,
                                  context_activity=activity(work), reply_tts="专注计时开始")
@@ -161,6 +165,8 @@ def local_route(utterance: str) -> RouteDecision:
     light = "DARK" if dark else "BRIGHT" if bright else "ANY"
     temporary = re.search(r"临时|现在|这次|先放|先来|只听", text)
     habit = re.search(r"以后|今后|每次|总是|习惯|默认|记住|往后", text)
+    if not profile and re.search(r"不要歌词|无人声", text) and (habit or scene):
+        profile = "lofi_beats" if scene == s.Activity.CODING else "piano_calm"
     if profile and (habit or ((scene or dark or bright) and not temporary)):
         return RouteDecision(intent=Intent.LONG_TERM_PREF, context_activity=scene, light=light,
                              profile=profile, reply_tts="记住了，保持安静" if profile == "SILENCE" else "已记住听歌偏好")
@@ -189,9 +195,14 @@ def local_route(utterance: str) -> RouteDecision:
         free_title = re.search(rf"(?:点播|点|放|来|听)(?:上|一曲|一首|{NUMBER}首|首)(.+?)(?:听听|吧|[。！!])?$", text)
         if free_title:
             track = free_title[1]
-    if profile or track or count:
-        return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=profile or "upbeat_pop", track=track,
-                             track_count=max(1, number(count[1])) if count else 1, reply_tts="好，临时点播")
+    standalone = any(re.fullmatch(pattern, text) for _, pattern in PROFILES)
+    requested_music = re.search(r"放|播放|点播|听|来|给我|我要|换成|换到|^点|临时", text)
+    if (profile or track or count) and (standalone or requested_music or text.startswith("《")):
+        requested_count = number(count[1]) if count else 1
+        if not 0 < requested_count <= MAX_SAFE_INTEGER:
+            return reject
+        return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=profile, track=track,
+                             track_count=requested_count, reply_tts="好，临时点播")
     if re.search(r"播放|继续|恢复|开始放歌", text):
         return RouteDecision(intent=Intent.PLAYBACK_CONTROL, action="RESUME", reply_tts="继续播放")
     return reject
@@ -211,8 +222,8 @@ SYSTEM_PROMPT = (
 
 
 class LlmRouter:
-    def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
-        self.settings, self.transport = settings, transport
+    def __init__(self, settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None):
+        self.settings, self.transport = settings or Settings(), transport
 
     @property
     def remote_enabled(self) -> bool:
@@ -233,7 +244,7 @@ class LlmRouter:
                     if BOUNDARY.search(re.sub(r"\s+", "", normalize("NFKC", text))):
                         return RouteDecision(intent=Intent.OUT_OF_SCOPE)
                     return decision
-            except (httpx.HTTPError, TimeoutError, ValueError, TypeError, IndexError, KeyError):
+            except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, IndexError, KeyError):
                 if on_fallback:
                     on_fallback()
         return local_route(text)

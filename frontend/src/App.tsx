@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clock3, Hand, Layers2, Radio, RotateCcw, Usb, Waypoints } from "lucide-react";
+import { Clock3, Hand, Layers2, Radio, RotateCcw, Timer, Usb, Waypoints } from "lucide-react";
 import { useConsole } from "./useConsole";
 import { type Mock } from "./contracts";
 import Perception from "./components/Perception";
@@ -23,6 +23,9 @@ function LocalClock() {
 
 export default function App() {
   const { state, library, logs, online, send, engine, rescan, notice, setNotice } = useConsole();
+  const remaining = state?.focus_remaining_s;
+  const timing = remaining != null && remaining > 0;
+  const demo = state?.mode === "DEMO_MODE";
   const inject = (payload: Mock) => send({ type: "MOCK_INJECT", payload });
   const submit = async (text: string) => {
     try {
@@ -63,6 +66,11 @@ export default function App() {
             </span>
           </div>
           <div className="global-actions">
+            <button className="focus-toggle" disabled={!online} aria-pressed={timing}
+              title={timing ? "取消专注计时" : demo ? "开始 15 秒专注演示" : "开始 25 分钟专注"}
+              onClick={() => void submit(timing ? "取消专注计时" : demo ? "专注15秒后提醒我休息" : "专注25分钟后提醒我休息")}>
+              <Timer size={14} />{timing ? "取消专注" : "专注钟"}
+            </button>
             <div className="mode-group" aria-label="稳态驻留档位">
               {(["DEMO_MODE", "PROD_MODE"] as const).map((mode, i) => (
                 <button
@@ -85,6 +93,11 @@ export default function App() {
             </button>
           </div>
         </div>
+        {remaining != null && <div className="focus-strip">
+          <span><Timer size={14} />{remaining ? "专注中" : "专注完成"}</span>
+          <progress aria-label="专注进度" max={1} value={state?.oled_state.focus_progress ?? 0} />
+          <time role="timer">{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")}</time>
+        </div>}
         {state ? (
           <div className="console-grid">
             <Perception state={state} />
@@ -107,7 +120,9 @@ export default function App() {
                   <div>
                     <strong>
                       {state.working_memory.active
-                        ? state.working_memory.override_track || state.working_memory.override_profile
+                        ? state.working_memory.override_track ||
+                          library?.profiles.find(p => p.id === state.working_memory.override_profile)?.name ||
+                          state.working_memory.override_profile
                         : "暂无临时点播"}
                     </strong>
                     <small>
@@ -135,7 +150,8 @@ export default function App() {
               />
             </div>
             <aside className="column">
-              <EventFeed logs={logs} submit={submit} online={online} />
+              <EventFeed logs={logs} submit={submit} online={online} cloud={!!state.cloud_asr_available}
+                unlock={() => engine.unlock()} />
               <Injection state={state} inject={inject} online={online} />
             </aside>
           </div>

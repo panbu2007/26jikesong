@@ -133,6 +133,7 @@ export interface Snapshot {
   serial_port: string | null;
   oled_driver_mode: "SPI_7PIN" | "I2C_4PIN";
   current_profile: Target;
+  preferred_profile?: Target | null;
   current_track: Track | null;
   playback_revision: number;
   next_track_profile: Target | null;
@@ -196,7 +197,7 @@ export type ClientMessage =
   | {
       type: "TRACK_EVENT";
       payload: {
-        event: "TRACK_SKIPPED_EARLY" | "TRACK_FINISHED";
+        event: "TRACK_SKIPPED_EARLY" | "TRACK_SKIPPED" | "TRACK_FINISHED";
         elapsed_s: number;
         playback_revision?: number;
       };

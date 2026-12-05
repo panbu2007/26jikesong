@@ -74,8 +74,8 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
 
         async def slow_brain():
             while True:
-                message = await app.state.utterances.get()
-                await machine.handle(message)
+                text, activity = await app.state.utterances.get()
+                await machine.utterance(text, activity)
 
         tasks = [asyncio.create_task(clock()), asyncio.create_task(slow_brain())]
         if hardware:
@@ -109,7 +109,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
             return {"status": "browser_fallback", "reason": "no_api_key", "text": "", "route": None}
         try:
             text = await transcribe(settings, file, http_transport)
-        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError):
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, KeyError):
             machine.log("SLOW_BRAIN", "语音转写暂不可用 · 切换浏览器识别或文本输入")
             return {"status": "browser_fallback", "reason": "asr_unavailable", "text": "", "route": None}
         return {"status": "ok", "text": text, "route": await machine.utterance(text)}
@@ -168,7 +168,7 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
                     machine.log("FAST_BRAIN", f"消息校验失败 · {error['loc']} {error['type']}")
                     continue
                 if isinstance(message, s.UserUtterance) and machine.router.remote_enabled:
-                    app.state.utterances.put_nowait(message)
+                    app.state.utterances.put_nowait((message.payload.text.strip(), machine.state.activity))
                 else:
                     await machine.handle(message)
 

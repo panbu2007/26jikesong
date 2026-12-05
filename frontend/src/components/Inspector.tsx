@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Activity as Pulse,
   ChevronDown,
@@ -21,18 +21,30 @@ import {
   type Mock,
   type Snapshot,
 } from "../contracts";
+import VoiceInput from "./VoiceInput";
+
+const scripts = [
+  "以后看书给我放邓紫棋", "现在临时放首晴天", "人声太吵换成纯器乐", "背景叠一层窗外雨声",
+  "专注 15 秒后提醒我休息", "放刚才打游戏那首", "今天上海天气怎么样？",
+];
 
 export function EventFeed({
   logs,
   submit,
   online,
+  cloud,
+  unlock,
 }: {
   logs: Log[];
   submit: (text: string) => Promise<boolean>;
   online: boolean;
+  cloud: boolean;
+  unlock: () => Promise<void>;
 }) {
   const [filter, setFilter] = useState<Brain>();
   const [text, setText] = useState("");
+  const [voiceStatus, setVoiceStatus] = useState("");
+  const input = useRef<HTMLInputElement>(null);
   const visible = logs.filter((l) => !filter || l.brain === filter);
   return (
     <section className="panel events">
@@ -83,6 +95,7 @@ export function EventFeed({
       >
         <Terminal size={15} />
         <input
+          ref={input}
           aria-label="快捷文本指令"
           maxLength={512}
           value={text}
@@ -90,10 +103,20 @@ export function EventFeed({
           onChange={(e) => setText(e.target.value)}
           placeholder="输入指令，如「叠一层雨声」"
         />
+        <VoiceInput online={online} cloud={cloud} unlock={unlock} submit={submit}
+          status={setVoiceStatus} focusText={() => input.current?.focus()} />
         <button aria-label="发送指令" disabled={!text.trim() || !online}>
           <Send size={14} />
         </button>
       </form>
+      {voiceStatus && <p className="voice-status" role="status">{voiceStatus}</p>}
+      <details className="script-drawer">
+        <summary>游园会核心剧本</summary>
+        <div className="script-chips">
+          {scripts.map((script) => <button type="button" disabled={!online} key={script}
+            onClick={() => void submit(script)}>{script}</button>)}
+        </div>
+      </details>
     </section>
   );
 }
@@ -179,6 +202,13 @@ export function Injection({
             value={state.esp32.dist_cm}
             onChange={(e) => inject({ dist_cm: Number(e.target.value) })}
           />
+          <label className="field-label distance" htmlFor="encoder-volume">
+            <span>旋钮音量</span>
+            <b className="mono">{state.esp32.vol}%</b>
+          </label>
+          <input id="encoder-volume" className="distance-range" type="range" min="0" max="100"
+            aria-label="模拟旋钮音量" value={state.esp32.vol}
+            onChange={(e) => inject({ vol: Number(e.target.value) })} />
           <div className="control-row">
             <span>
               <Eye />

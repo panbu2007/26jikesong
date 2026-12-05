@@ -51,7 +51,11 @@ class Hippocampus:
         return fresh
 
     def preferred_edge(self, activity: Activity, light: LightLevel) -> SynapseEdge | None:
-        edges = (e for e in self.state.synapses if e.from_activity == activity and e.light in (light, "ANY"))
+        edges = [e for e in self.state.synapses if e.from_activity == activity and e.light in (light, "ANY")]
+        if light == LightLevel.DARK and any(e.origin == "light_modulated" for e in edges):
+            daylight = self.preferred_edge(activity, LightLevel.BRIGHT)
+            if not daylight or daylight.to != "gem_pop_rock":
+                edges = [e for e in edges if e.origin != "light_modulated"]
         return max(edges, key=lambda e: (e.light == light, e.weight), default=None)
 
     def target(self, activity: Activity, light: LightLevel) -> SoundTarget:
@@ -74,17 +78,14 @@ class Hippocampus:
         else:
             state.synapses.append(SynapseEdge(**{"from": activity}, light=light, to=target,
                                   weight=0.88, origin="explicit_override", updated_at=stamp))
-        if light != LightLevel.DARK:
+        if light != LightLevel.DARK and target == "gem_pop_rock":
             dark = next((e for e in state.synapses if e.from_activity == activity
                          and e.light == LightLevel.DARK and e.to == "gem_acoustic"), None)
-            if target == "gem_pop_rock":
-                if dark is None:
-                    state.synapses.append(SynapseEdge(**{"from": activity}, light=LightLevel.DARK,
-                                          to="gem_acoustic", weight=0.82, origin="light_modulated", updated_at=stamp))
-                elif dark.origin != "explicit_override":
-                    dark.weight, dark.origin, dark.updated_at = 0.82, "light_modulated", stamp
-            elif dark and dark.origin == "light_modulated":
-                state.synapses.remove(dark)
+            if dark is None:
+                state.synapses.append(SynapseEdge(**{"from": activity}, light=LightLevel.DARK,
+                                      to="gem_acoustic", weight=0.82, origin="light_modulated", updated_at=stamp))
+            else:
+                dark.weight, dark.origin, dark.updated_at = 0.82, "light_modulated", stamp
         if clear_working:
             state.working_memory = WorkingMemoryState()
         self.save(state)

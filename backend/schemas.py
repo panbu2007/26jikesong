@@ -164,6 +164,7 @@ class SystemStateSnapshot(MemoryState):
     oled_revision: int = 0
     library_revision: int = 0
     current_profile: SoundTarget
+    preferred_profile: SoundTarget | None = None
     playback_revision: int = 0
     current_track: Track | None = None
     next_track_profile: SoundTarget | None = None
@@ -228,7 +229,7 @@ class SpectrumPayload(Contract):
 
 
 class TrackEventPayload(Contract):
-    event: Literal["TRACK_SKIPPED_EARLY", "TRACK_FINISHED"]
+    event: Literal["TRACK_SKIPPED_EARLY", "TRACK_SKIPPED", "TRACK_FINISHED"]
     elapsed_s: float = Field(default=0, ge=0)
     playback_revision: int | None = Field(default=None, ge=0)
 
