@@ -27,7 +27,7 @@
 
 ## 塔菲表情
 
-14 段动画共 232 帧。托腮待机有 24 帧，循环 3.6 秒，另外 13 个表情各有 16 帧。每帧都是 128×64 的单色位图。[GitHub 动画索引](preview/README.md) · [待机动图](preview/standby-4x.gif) · [本地轮播页](preview/index.html) · [Grok 原版、上一版和这次的同步对照](preview/motion-comparison.gif)
+14 段动画共 216 帧，每帧都是 128×64 的单色位图。待机时塔菲睁眼平视，头肩随呼吸上下起伏，最高和最低相差 2 像素。8 帧组成一个 2.8 秒的呼吸循环。其他 13 个表情各有 16 帧。[GitHub 动画索引](preview/README.md) · [待机动图](preview/standby-4x.gif) · [本地轮播页](preview/index.html) · [Grok 原版、上一版和这次的同步对照](preview/motion-comparison.gif)
 
 | 名字 | 输入 |
 | --- | --- |
@@ -46,7 +46,7 @@
 | 嘘 | `shush` / `嘘` / `安静` / `donk` / 🤫 |
 | 待机 | `standby` / `待机` |
 
-每个表情有四幅动作原画。笑先含胸憋住，再仰头摊手露齿。哭会缩肩抬手、仰头大哭，再擦脸回落。敬礼的手经过脸颊扫到眉侧，放下时经过半高的位置。原画按同一横纵比例缩放，镜片、眼睛、嘴、衣领和手腕分别跟踪。额前的心形发光点、笑脸牙缝、星形瞳光和 👌 指圈按原生像素单独绘制。[原画和提示词](art/taffy/keyposes/README.md) · [原有表情总览](preview/old-new-qa.png) · [每段四个关键姿势](preview/existing-motion.png) · [彩色设定与像素对照](preview/gesture-designs.png)
+13 个表情各有四幅动作原画，待机单独使用一张睁眼的正面像素底稿。笑先含胸憋住，再仰头摊手露齿。哭会缩肩抬手、仰头大哭，再擦脸回落。敬礼的手经过脸颊扫到眉侧，放下时经过半高的位置。原画按同一横纵比例缩放，镜片、眼睛、嘴、衣领和手腕分别跟踪。额前的心形发光点、笑脸牙缝、星形瞳光和 👌 指圈按原生像素单独绘制。[原画和提示词](art/taffy/keyposes/README.md) · [原有表情总览](preview/old-new-qa.png) · [笑、哭、平静和眨眼的关键姿势](preview/existing-motion.png) · [彩色设定与像素对照](preview/gesture-designs.png)
 
 动态对照中，左列取自项目提交 `099d6ac`，中列是本次修改前的 80 帧版本，右列直接取自当前打包的预览。三列沿用各自的帧时长，以同一时钟每 40 ms 采样一次，显示比例相同。
 
@@ -58,8 +58,8 @@
 python3 firmware_esp32/tools/gen_taffy_frames.py
 ```
 
-需要从四格原画重新生成所有帧时，执行 `python3 firmware_esp32/tools/gen_taffy_frames.py --redraw`。重绘另外需要 NumPy 和 `opencv-python-headless`，会覆盖原生帧目录里的同名 PNG。三个手势的透明原图与生成提示词存放在[彩色设定目录](art/taffy/concepts/README.md)。
+需要从原画重新生成所有帧时，执行 `python3 firmware_esp32/tools/gen_taffy_frames.py --redraw`。重绘另外需要 NumPy 和 `opencv-python-headless`，会覆盖原生帧目录里的同名 PNG。三个手势的透明原图与生成提示词存放在[彩色设定目录](art/taffy/concepts/README.md)。
 
-更新开发板时，将本目录的 `taffy_catalog.py`、`taffy_face.py`、`taffy_frames.bin`、`taffy_demo.py` 和 `oled_composer.py` 一起传到设备根目录。显示驱动和接线见本页上方。在 Thonny 打开 `taffy_demo.py` 并按 F5 开始轮播。待机播放完整的 3.6 秒，其他表情每 2.8 秒切换。在 Shell 输入上表中的名字可锁定动画，输入 `循环` 恢复轮播。
+更新开发板时，将本目录的 `taffy_catalog.py`、`taffy_face.py`、`taffy_frames.bin`、`taffy_demo.py` 和 `oled_composer.py` 一起传到设备根目录。显示驱动和接线见本页上方。在 Thonny 打开 `taffy_demo.py` 并按 F5 开始轮播，每 2.8 秒切换一次。在 Shell 输入上表中的名字可锁定动画，输入 `循环` 恢复轮播。
 
 主程序跑着时，也可以往串口发一行带 `oled_cue` 的 JSON，例如 `{"oled_cue":"IDLE_BREATH","taffy":"cry"}`。`taffy` 为 `none` 时回到原来的眼神和底栏。主机如果每帧都下发状态且不带 `taffy` 字段，板子会保持上一次的表情。

@@ -1,6 +1,6 @@
 # 塔菲动画关键姿势
 
-每张图的左上、右上、左下、右下依次是预备、起势、主动作和回势。平静从睁眼开始，对应第 00、04、08、12 帧。托腮待机的四个姿势对应第 00、06、12、18 帧。`registration.json` 的 `eye_outlines` 标出各姿势的双眼，用于还原眼皮半睁时的轮廓和瞳光。其他表情收到指令时先显示主动作，四张画依次对应第 08、12、00、04 帧。
+13 个表情使用四格原画。左上、右上、左下、右下依次是预备、起势、主动作和回势。平静从睁眼开始，对应第 00、04、08、12 帧。其余四格表情收到指令时先显示主动作，四张画依次对应第 08、12、00、04 帧。待机使用单张原生像素底稿。
 
 黑白动作原画由内置 ImageGen 绘制。三个手势沿用已定稿的彩色设定，笑和哭另参考原录屏里的表情，嘘沿用 donk 食指抵唇的参考。`registration.json` 记录每幅画在 128×64 画布上的取景、眼睛、嘴、镜片、衣领和手部落点。`layout` 每组三项依次为人物高度、横向偏移和下沿纵坐标。
 
@@ -118,10 +118,8 @@ ACTION: her own RIGHT hand comes from her shoulder on the viewer's LEFT to execu
 ACTION: donk's iconic shush, performed by the girl from color reference 1. Second image defines ink style; third reference defines the shushing posture only. Across these four cels: top left, the confident quiet girl leans slightly back, chin up, hand low at sternum, index already extended from folded fist. Top right, leaning FORWARD, her shoulder rolls and raises her own right forearm from lower viewer-left towards the CENTER of her face. Bottom left, hero pose from reference 1 and 3: confrontational but controlled half-lidded eye contact, chin lifted, a SINGLE straight index finger VERTICAL touching the center of the CLOSED mouth just below the nose, with a lip stroke on each side; other fingers folded, connected hand and cuff beneath chin. Bottom right, maintaining the single finger on the lips, lean a little closer and tip head to one side, hair and sleeve following, then begin easing the elbow down. Do not smile or point toward the viewer. Make the leaning head and shoulder change as clear as the rising finger.
 ```
 
-### 托腮待机
+### 常态待机
 
-[四格原画](standby.png) · [原尺寸动画](../../../preview/standby.gif)
+底稿取自平静表情睁眼平视的第 00 帧，保存为独立的 128×64 单色 PNG。吸气时肩膀先抬高 1 像素，头部随后抬起。呼气时头肩经过原位，落到原位下方 1 像素，再回到起点。下巴以上的每行像素整体移动，五官和护目镜的线条保持原样。衣摆下沿始终落在同一行。
 
-```text
-ACTION: a quiet, repeatable waiting-at-her-desk animation. Reference image 1 is the color character model, image 2 is the black-and-white series' exact line style, symbols and head proportions. Draw FOUR successive key poses of the SAME action with a fixed camera and the same apparent head size. Taffy supports her own RIGHT cheek on her curled right hand (the viewer's LEFT) the entire time. The cuff and bent forearm under her cheek must be clearly visible in every panel. Her other arm rests low. TOP LEFT A, awake and resting: big open eyes looking slightly sideways, relaxed small closed mouth, chin rather high, cheek touching her knuckles. TOP RIGHT B, a sleepy inhale: shoulder rises a little, eyes half-lidded, her weight begins shifting over the planted elbow, the head and goggles tip noticeably toward the supporting hand. BOTTOM LEFT C, a little dozing nod: both eyelids fully CLOSED as clean shallow dark curved strokes, chin dipped, the cheek compresses onto the knuckles; hair locks swing inward and collar settles farther down. BOTTOM RIGHT D, she blinks herself awake: eyes reopening and looking back out, chin lifts and shoulders uncurl, goggles settle toward level, tips of her hair have a small follow-through, fingers relax against the cheek, recover naturally towards A. Distinguish anticipation, deepest dip, and recovery by the whole torso/neck silhouette; head tilt of about 14 degrees in C is visible across a room. Hand supports cheek without covering eyes or mouth. Keep all figures inside their own quadrant with ample black gutters, round goggles with one diagonal glint, the solid black heart and small dot just below lenses, full crown tuft, chibi cape with white lapels and round clasp. Quiet expression in every drawing. No waving, hand signs, letters, sleep symbols, sweat, tears, desk surface, furniture, props, caption, border or motion lines.
-```
+[像素底稿](standby.png) · [平静的四格原画](idle.png) · [原尺寸动画](../../../preview/standby.gif)

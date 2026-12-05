@@ -64,7 +64,7 @@
   <a id="poses">当前表情的关键姿势</a>
   <a id="concept" hidden>当前手势设定原图</a>
 </nav>
-<p class="hint">轮播时，待机播放 3.6 秒，其他表情播放 2.8 秒。点表情可单独循环，按 A 恢复轮播。数字键 1–9、0 可选择前十个表情。</p>
+<p class="hint">轮播每 2.8 秒切换一次。点表情可单独循环，按 A 恢复轮播。数字键 1–9、0 可选择前十个表情。</p>
 <script>
 const FACES = [
 /* faces */
@@ -81,7 +81,7 @@ const FACES = [
   {"name": "ok", "label": "好", "file": "ok.gif", "holdMs": 2800},
   {"name": "salute", "label": "敬礼", "file": "salute.gif", "holdMs": 2800},
   {"name": "shush", "label": "嘘", "file": "shush.gif", "holdMs": 2800},
-  {"name": "standby", "label": "待机", "file": "standby.gif", "holdMs": 3600}
+  {"name": "standby", "label": "待机", "file": "standby.gif", "holdMs": 2800}
 /* /faces */
 ];
 const img = document.getElementById("oled");

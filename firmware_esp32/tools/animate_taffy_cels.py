@@ -1,4 +1,4 @@
-"""Register the four drawn poses of each expression and rasterize them at OLED size."""
+"""Build the OLED frames from the expression drawings and the native standby sprite."""
 
 import json
 import sys
@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw
-from taffy_eyelids import draw_eye, separate_eyes
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE))
@@ -26,13 +25,6 @@ GRID = np.dstack((X, Y))
 HEM_WEIGHT = np.clip((62 * SCALE - Y) / (7 * SCALE), 0, 1)
 # Timing within A→B, B→C, C→D, D→A. The strike moves quickly, the recoil is softer.
 BREAKDOWNS = ((0.16, 0.40, 0.72), (0.24, 0.62, 0.86), (0.19, 0.48, 0.78), (0.25, 0.57, 0.83))
-# The longer head nod eases out of the hand and settles gently onto it again.
-STANDBY_BREAKDOWNS = (
-    (0.10, 0.23, 0.41, 0.61, 0.82),
-    (0.14, 0.33, 0.54, 0.74, 0.90),
-    (0.12, 0.31, 0.55, 0.76, 0.91),
-    (0.13, 0.31, 0.52, 0.72, 0.87),
-)
 
 
 def gutter(counts):
@@ -257,7 +249,7 @@ def finish_pixels(image, name, marks, displacement=None, amount=0):
 
 def returning_hand(keys, tracks, registration):
     """Lower through the drawn cheek-height hand with the head on its return arc."""
-    names = [part for part in registration if part not in ("layout", "eye_outlines")]
+    names = [part for part in registration if part != "layout"]
     head = [names.index(part) for part in ("left_lens", "right_lens", "left_eye", "right_eye", "clasp")]
     original = tracks[head, 1]
     target = (tracks[head, 3] + tracks[head, 0]) / 2
@@ -277,9 +269,6 @@ def returning_hand(keys, tracks, registration):
     points = tracks[:, 1] @ rotation.T + shift
     for part, point in zip(names, points):
         registration[part].append(point.tolist())
-    if "eye_outlines" in registration:
-        outlines = registration["eye_outlines"]
-        outlines.append([(np.asarray(region) @ rotation.T + shift).tolist() for region in outlines[1]])
     return np.concatenate((tracks, points[:, None, :]), axis=1)
 
 
@@ -287,27 +276,18 @@ def render(name, registration):
     with Image.open(KEYPOSES / (name + ".png")) as source:
         sheet = np.asarray(source.convert("L"))
     keys = [register(im, layout) for im, layout in zip(panels(sheet), registration["layout"])]
-    tracks = np.asarray(
-        [coords for part, coords in registration.items() if part not in ("layout", "eye_outlines")], np.float32
-    )
+    tracks = np.asarray([coords for part, coords in registration.items() if part != "layout"], np.float32)
     if name in GESTURES:
         registration = {part: list(values) for part, values in registration.items()}
         tracks = returning_hand(keys, tracks, registration)
     layers = [detail_layer(name, i, im, registration) for i, im in enumerate(keys)]
-    outlines = registration.get("eye_outlines", [()] * len(keys))
-    if len(outlines) != len(keys):
-        raise ValueError(f"{name} needs eye outlines for each registered pose")
-    separated = [separate_eyes(im, regions, SCALE) for (im, _), regions in zip(layers, outlines)]
-    shapes = [signed_distance(skin) for skin, eyes in separated]
-    spacing = STANDBY_BREAKDOWNS if name == "standby" else BREAKDOWNS
+    shapes = [signed_distance(im) for im, marks in layers]
 
     def breakdowns(i, j, moments):
         forward = flow(keys[i], keys[j], tracks[:, i], tracks[:, j])
         backward = flow(keys[j], keys[i], tracks[:, j], tracks[:, i])
         for t in moments:
             intermediate = inbetween(shapes[i], shapes[j], forward, backward, t)
-            for a, b in zip(separated[i][1], separated[j][1]):
-                draw_eye(intermediate, a, b, t)
             key, motion, progress = (i, forward, t) if t < 0.5 else (j, backward, 1 - t)
             yield finish_pixels(intermediate, name, layers[key][1], motion, progress)
 
@@ -318,16 +298,38 @@ def render(name, registration):
             yield finish_pixels(layers[4][0], name, layers[4][1])
             yield from breakdowns(4, 0, (0.55,))
         else:
-            yield from breakdowns(i, (i + 1) % 4, spacing[i])
+            yield from breakdowns(i, (i + 1) % 4, BREAKDOWNS[i])
+
+
+def breathing_frames():
+    with Image.open(KEYPOSES / "standby.png") as source:
+        if source.size != (WIDTH, HEIGHT) or source.mode != "1":
+            raise ValueError("standby.png must be a 128×64 one-bit drawing")
+        pixels = np.array(source)
+
+    # Keep the face and collar rigid. Only the short gaps at the neck and hem flex.
+    chin, collar_top, collar_bottom, hem = 49, 53, 57, 60
+    anchors = (0, chin, collar_top, collar_bottom, hem, HEIGHT - 1)
+    rows = np.arange(HEIGHT)
+    # The shoulders rise just before the head and settle first on the exhale.
+    for head, shoulders in ((0, 0), (0, -1), (-1, -1), (-1, 0), (0, 0), (0, 1), (1, 1), (1, 0)):
+        moved = (head, chin + head, collar_top + shoulders, collar_bottom + shoulders, hem, HEIGHT - 1)
+        source_rows = np.rint(np.interp(rows, moved, anchors)).astype(int)
+        yield Image.fromarray(pixels[source_rows])
 
 
 def redraw(names=None):
     registrations = json.loads((KEYPOSES / "registration.json").read_text(encoding="utf-8"))
+    if names is None:
+        names = catalog.FRAME_TIMES
     with TemporaryDirectory(dir=ART) as staging:
         stage = Path(staging)
-        for name in registrations if names is None else names:
+        for name in names:
+            images = list(breathing_frames() if name == "standby" else render(name, registrations[name]))
+            if len(images) != len(catalog.FRAME_TIMES[name]):
+                raise ValueError(f"{name} drawing count does not match its frame timings")
             (stage / name).mkdir()
-            for index, image in enumerate(render(name, registrations[name])):
+            for index, image in enumerate(images):
                 image.save(stage / name / f"{index:02}.png")
         for clip in stage.iterdir():
             dest = ART / "frames" / clip.name

@@ -1,7 +1,7 @@
 """Pack the editable native PNGs into the ESP32 blob and matching GIF previews.
 
 Run as-is to keep hand edits. Pass --redraw to recreate the PNGs from the
-registered pose sheets first. Both work offline.
+pose sheets and the native standby sprite first. Both work offline.
 """
 
 import argparse
