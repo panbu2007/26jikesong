@@ -13,12 +13,19 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "backend" / "data"
 
 
+def _model_chain(primary: str, fallbacks: str) -> list[str]:
+    models = (name.strip() for name in (primary, *fallbacks.split(",")))
+    return list(dict.fromkeys(name for name in models if name))
+
+
 class Settings(BaseModel):
     LLM_API_BASE: str = "https://api.openai.com/v1"
     LLM_API_KEY: SecretStr = SecretStr("")
-    LLM_MODEL: str = "gemini-2.5-flash"
+    LLM_MODEL: str = "gpt-4.1"
+    LLM_FALLBACK_MODELS: str = ""
     VLM_MODEL: str = "qwen3-vl-plus"
-    ASR_MODEL: str = "gemini-2.5-flash"
+    ASR_MODEL: str = "qwen3-omni-flash"
+    ASR_FALLBACK_MODELS: str = ""
     ESP32_SERIAL_PORT: str = "AUTO"
     ESP32_BAUDRATE: int = Field(default=115200, gt=0)
     OLED_DRIVER_MODE: DriverMode = "SPI_7PIN"
@@ -26,6 +33,12 @@ class Settings(BaseModel):
     DEFAULT_TRANSITION_MODE: TransitionMode = TransitionMode.DEMO_MODE
     NETEASE_MUSIC_U: SecretStr = SecretStr("")
     netease_playlists: dict[ProfileId | AmbientId, int] = Field(default_factory=dict)
+
+    def llm_model_chain(self) -> list[str]:
+        return _model_chain(self.LLM_MODEL, self.LLM_FALLBACK_MODELS)
+
+    def asr_model_chain(self) -> list[str]:
+        return _model_chain(self.ASR_MODEL, self.ASR_FALLBACK_MODELS)
 
     @classmethod
     def load(cls, env_path: Path = ROOT / ".env") -> "Settings":

@@ -1,9 +1,10 @@
+import asyncio
 import base64
 import io
 import json
 import shutil
 import wave
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pyncm
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend import schemas as s
 from backend.app import create_app
-from backend.brain.llm_router import local_route
+from backend.brain.llm_router import LlmRouter, local_route
 from backend.config import ROOT, Settings
 from backend.netease.client import _session
 from backend.voice.text import normalize_utterance
@@ -47,6 +48,15 @@ def completion(content):
     return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
 
+def test_model_chains_keep_first_occurrence_and_are_opt_in():
+    assert Settings().asr_model_chain() == ["qwen3-omni-flash"]
+    assert Settings().llm_model_chain() == ["gpt-4.1"]
+    settings = Settings(ASR_FALLBACK_MODELS=" whisper-1, ,qwen3-omni-flash,gemini-2.5-flash, whisper-1 ",
+                        LLM_FALLBACK_MODELS="qwen-plus, gpt-4.1, qwen-plus,, gemini-2.5-flash")
+    assert settings.asr_model_chain() == ["qwen3-omni-flash", "whisper-1", "gemini-2.5-flash"]
+    assert settings.llm_model_chain() == ["gpt-4.1", "qwen-plus", "gemini-2.5-flash"]
+
+
 def test_gemini_transcribes_wav_and_routes_normalized_text_once(make_app, wav):
     stages = []
 
@@ -66,7 +76,7 @@ def test_gemini_transcribes_wav_and_routes_normalized_text_once(make_app, wav):
         assert body["response_format"] == {"type": "json_object"} and content == "现在临时放首晴天"
         return completion('{"intent":"ONE_SHOT_PLAY","profile":"upbeat_pop","track":"晴天"}')
 
-    with TestClient(make_app(gateway)) as client:
+    with TestClient(make_app(gateway, ASR_MODEL="gemini-2.5-flash", LLM_MODEL="gemini-2.5-flash")) as client:
         result = client.post("/api/voice/transcribe", files={"file": ("speech.wav", wav, "audio/wav")}).json()
         assert result["status"] == "ok" and result["text"] == "现在临时放首晴天"
         assert result["route"]["intent"] == "ONE_SHOT_PLAY" and stages == ["asr", "route"]
@@ -76,12 +86,19 @@ def test_gemini_transcribes_wav_and_routes_normalized_text_once(make_app, wav):
 
 @pytest.mark.parametrize("reply", ["NONE", " “Ｎｏｎｅ。” ", "...？！", "  ", "", None])
 def test_silence_is_never_routed(make_app, wav, monkeypatch, reply):
-    with TestClient(make_app(lambda request: completion(reply))) as client:
+    models = []
+
+    def gateway(request):
+        models.append(json.loads(request.content)["model"])
+        return completion(reply)
+
+    with TestClient(make_app(gateway, ASR_FALLBACK_MODELS="whisper-1,gemini-2.5-flash")) as client:
         route = AsyncMock(side_effect=AssertionError("空语音不能路由"))
         monkeypatch.setattr(client.app.state.machine, "route_utterance", route)
         result = client.post("/api/voice/transcribe", files={"file": ("speech.wav", wav, "audio/wav")}).json()
         assert result == {"status": "no_speech", "reason": "empty_transcript", "text": "", "route": None}
         route.assert_not_awaited()
+        assert models == ["qwen3-omni-flash"]
 
 
 def test_empty_audio_skips_both_remote_calls(make_app):
@@ -90,9 +107,24 @@ def test_empty_audio_skips_both_remote_calls(make_app):
         assert result["status"] == "no_speech" and result["route"] is None
 
 
+@pytest.mark.parametrize(("sample_width", "sample"), [(2, b"\0\0"), (1, b"\x80")])
+def test_digital_silence_skips_asr_and_cannot_trigger_playback(make_app, sample_width, sample):
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as clip:
+        clip.setparams((1, sample_width, 16000, 0, "NONE", "PCM"))
+        clip.writeframes(sample * 16000)
+
+    def unexpected_request(request):
+        pytest.fail("全静音 PCM 不应触发转写或播控路由")
+
+    with TestClient(make_app(unexpected_request, ASR_FALLBACK_MODELS="whisper-1,gemini-2.5-flash")) as client:
+        result = client.post("/api/voice/transcribe", files={"file": ("silent.wav", buffer.getvalue(), "audio/wav")}).json()
+        assert result == {"status": "no_speech", "reason": "empty_transcript", "text": "", "route": None}
+
+
 @pytest.mark.parametrize(("model", "filename", "declared", "mime"), [
     ("gemini-2.5-flash", "speech.bin", "audio/x-wav", "audio/wav"),
-    ("qwen-omni", "speech.bin", "audio/webm;codecs=opus", "audio/webm"),
+    ("other-audio", "speech.bin", "audio/webm;codecs=opus", "audio/webm"),
     ("other-audio", "speech.MP3", "application/octet-stream", "audio/mpeg"),
     ("gemini-2.5-flash", "speech.ogg", "audio/ogg", "audio/ogg"),
     ("gemini-2.5-flash", "speech.m4a", "application/octet-stream", "audio/mp4"),
@@ -106,6 +138,136 @@ def test_chat_audio_mime(make_app, model, filename, declared, mime):
 
     with TestClient(make_app(gateway, ASR_MODEL=model)) as client:
         assert client.post("/api/voice/transcribe", files={"file": (filename, b"\1\2\3", declared)}).json()["status"] == "no_speech"
+
+
+@pytest.mark.parametrize(("filename", "declared", "mime", "audio_format"), [
+    ("speech.wav", "audio/x-wav", "audio/wav", "wav"),
+    ("speech.MP3", "application/octet-stream", "audio/mpeg", "mp3"),
+    ("speech.webm", "audio/webm;codecs=opus", "audio/webm", "webm"),
+    ("speech.ogg", "audio/ogg", "audio/ogg", "ogg"),
+    ("speech.m4a", "audio/mp4", "audio/mp4", "mp4"),
+])
+def test_omni_input_audio_transcribes_and_routes(make_app, filename, declared, mime, audio_format):
+    calls = []
+
+    def gateway(request):
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        calls.append(body["model"])
+        content = body["messages"][-1]["content"]
+        if body["model"] == "qwen3-omni-flash":
+            assert request.extensions["timeout"]["read"] == 8
+            audio, prompt = content
+            assert audio == {"type": "input_audio", "input_audio": {"data": f"data:{mime};base64,AQID", "format": audio_format}}
+            assert prompt["type"] == "text" and all(word in prompt["text"] for word in ("简体中文", "NONE", "邓紫棋"))
+            return completion("輕一點")
+        assert content == "轻一点"
+        return completion('{"intent":"PLAYBACK_CONTROL","action":"VOLUME_DOWN"}')
+
+    with TestClient(make_app(gateway, ASR_FALLBACK_MODELS="whisper-1")) as client:
+        result = client.post("/api/voice/transcribe", files={"file": (filename, b"\1\2\3", declared)}).json()
+        assert result["status"] == "ok" and result["text"] == "轻一点" and result["route"]["action"] == "VOLUME_DOWN"
+    assert calls == ["qwen3-omni-flash", "gpt-4.1"]
+
+
+@pytest.mark.parametrize("first_failure", [503, 400, "timeout", "malformed"])
+def test_asr_replays_one_upload_across_three_models_and_routes_once(make_app, wav, first_failure):
+    calls = []
+    uri = "data:audio/wav;base64," + base64.b64encode(wav).decode("ascii")
+
+    def gateway(request):
+        if request.url.path == "/v1/audio/transcriptions":
+            calls.append("whisper-1")
+            assert request.extensions["timeout"]["read"] == 8
+            assert b'name="model"\r\n\r\nwhisper-1\r\n' in request.content
+            assert b'name="language"\r\n\r\nzh\r\n' in request.content and "邓紫棋".encode() in request.content
+            assert b'filename="speech.wav"' in request.content and wav in request.content
+            return httpx.Response(429)
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        model, content = body["model"], body["messages"][-1]["content"]
+        calls.append(model)
+        if model == "qwen3-omni-flash":
+            assert content[0]["input_audio"] == {"data": uri, "format": "wav"}
+            if first_failure == "timeout":
+                raise httpx.ReadTimeout("ASR timeout", request=request)
+            if first_failure == "malformed":
+                return httpx.Response(200, json={"choices": []})
+            return httpx.Response(first_failure)
+        if model == "gemini-2.5-flash":
+            assert content[1] == {"type": "image_url", "image_url": {"url": uri}}
+            assert request.extensions["timeout"]["read"] == 8
+            return completion("小点声")
+        assert content == "小点声"
+        return completion('{"intent":"PLAYBACK_CONTROL","action":"VOLUME_DOWN"}')
+
+    with TestClient(make_app(gateway, ASR_FALLBACK_MODELS="whisper-1, gemini-2.5-flash")) as client:
+        before = client.get("/api/state").json()["esp32"]["vol"]
+        result = client.post("/api/voice/transcribe", files={"file": ("speech.wav", wav, "audio/wav")}).json()
+        assert result["status"] == "ok" and result["text"] == "小点声" and result["route"]["action"] == "VOLUME_DOWN"
+        assert client.get("/api/state").json()["esp32"]["vol"] == before - 10
+    assert calls == ["qwen3-omni-flash", "whisper-1", "gemini-2.5-flash", "gpt-4.1"]
+
+
+@pytest.mark.parametrize("statuses", [(401,), (503, 403), (503, 429, 503)])
+def test_asr_auth_or_exhaustion_returns_unavailable_without_routing(make_app, wav, statuses):
+    calls = []
+
+    def gateway(request):
+        if request.url.path == "/v1/audio/transcriptions":
+            assert b'name="model"\r\n\r\nwhisper-1\r\n' in request.content
+            calls.append("whisper-1")
+        else:
+            calls.append(json.loads(request.content)["model"])
+        return httpx.Response(statuses[len(calls) - 1])
+
+    with TestClient(make_app(gateway, ASR_FALLBACK_MODELS="whisper-1,gemini-2.5-flash")) as client:
+        result = client.post("/api/voice/transcribe", files={"file": ("speech.wav", wav, "audio/wav")}).json()
+        assert result == {"status": "browser_fallback", "reason": "asr_unavailable", "text": "", "route": None}
+    assert calls == ["qwen3-omni-flash", "whisper-1", "gemini-2.5-flash"][:len(statuses)]
+
+
+@pytest.mark.parametrize("failure", [503, 429, "timeout", "invalid_json", "invalid_command"])
+def test_llm_switches_models_without_signalling_local_fallback(failure):
+    calls = []
+
+    def gateway(request):
+        assert request.url.path == "/v1/chat/completions" and request.extensions["timeout"]["read"] == 6
+        body = json.loads(request.content)
+        calls.append(body["model"])
+        assert body["messages"][-1]["content"] == "轻一点"
+        if body["model"] == "gpt-4.1":
+            if failure == "timeout":
+                raise httpx.ReadTimeout("router timeout", request=request)
+            if failure == "invalid_json":
+                return completion("{")
+            if failure == "invalid_command":
+                return completion('{"intent":"PLAYBACK_CONTROL"}')
+            return httpx.Response(failure)
+        return completion('{"intent":"PLAYBACK_CONTROL","action":"VOLUME_DOWN","reply_tts":"已调小"}')
+
+    settings = Settings(LLM_API_KEY="test", LLM_FALLBACK_MODELS="qwen-plus,gemini-2.5-flash")
+    on_fallback = Mock()
+    decision = asyncio.run(LlmRouter(settings, httpx.MockTransport(gateway)).route("轻一点", on_fallback))
+    assert (decision.intent, decision.action, decision.reply_tts) == ("PLAYBACK_CONTROL", "VOLUME_DOWN", "已调小")
+    assert calls == ["gpt-4.1", "qwen-plus"]
+    on_fallback.assert_not_called()
+
+
+@pytest.mark.parametrize("statuses", [(401,), (503, 403), (503, 429, 503)])
+def test_llm_auth_or_exhaustion_signals_local_fallback_once(statuses):
+    calls = []
+
+    def gateway(request):
+        calls.append(json.loads(request.content)["model"])
+        return httpx.Response(statuses[len(calls) - 1])
+
+    settings = Settings(LLM_API_KEY="test", LLM_FALLBACK_MODELS="qwen-plus,gemini-2.5-flash")
+    on_fallback = Mock()
+    decision = asyncio.run(LlmRouter(settings, httpx.MockTransport(gateway)).route("轻一点", on_fallback))
+    assert decision == local_route("轻一点")
+    assert calls == ["gpt-4.1", "qwen-plus", "gemini-2.5-flash"][:len(statuses)]
+    on_fallback.assert_called_once_with()
 
 
 @pytest.mark.parametrize("model", ["whisper-1", "whisper-audio", "gpt-4o-transcribe", "test-asr"])
@@ -141,6 +303,11 @@ def test_legacy_asr_keeps_multipart_and_chinese_hints(make_app, model, wav):
     ("純器樂", "纯器乐", "TUNE_DIMENSION", "dimension", "VOCAL_OFF"),
     ("關掉專注計時", "关闭专注计时", "FOCUS_TIMER", "action", "CANCEL"),
     ("調低音量", "调低音量", "PLAYBACK_CONTROL", "action", "VOLUME_DOWN"),
+    ("轻一点", "轻一点", "PLAYBACK_CONTROL", "action", "VOLUME_DOWN"),
+    ("声音轻一点", "声音轻一点", "PLAYBACK_CONTROL", "action", "VOLUME_DOWN"),
+    ("小点声", "小点声", "PLAYBACK_CONTROL", "action", "VOLUME_DOWN"),
+    ("轻柔一点", "轻柔一点", "TUNE_DIMENSION", "dimension", "ENERGY_DOWN"),
+    ("温柔一点", "温柔一点", "TUNE_DIMENSION", "dimension", "ENERGY_DOWN"),
     ("換回剛才的歌", "换回刚才的歌", "HISTORY_RECALL", "context_activity", None),
     ("放手《放手》", "放首《放手》", "ONE_SHOT_PLAY", "track", "放手"),
     ("放手光年之外", "放首光年之外", "ONE_SHOT_PLAY", "track", "光年之外"),

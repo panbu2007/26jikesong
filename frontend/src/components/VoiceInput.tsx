@@ -56,6 +56,7 @@ export default function VoiceInput({ online, state, engine, submit }: Props) {
     if (!online) {
       setManual(false);
       setSending(false);
+      setPreferBrowser(false);
       setMessage("");
       return;
     }
@@ -87,8 +88,13 @@ export default function VoiceInput({ online, state, engine, submit }: Props) {
           setMessage("已识别 · " + result.text);
           setPreferBrowser(false);
         } else if (result.status === "browser_fallback") {
-          setPreferBrowser(true);
-          setMessage(BrowserSpeech ? "云端转写暂不可用，可按住使用浏览器识别。" : "转写暂不可用，可输入文字指令。");
+          const noKey = result.reason === "no_api_key";
+          setPreferBrowser(noKey);
+          if (noKey) {
+            setMessage(BrowserSpeech ? "云端转写暂不可用，可按住使用浏览器识别。" : "转写暂不可用，可输入文字指令。");
+          } else {
+            setMessage("云端转写繁忙，请再说一次或输入文字。");
+          }
         } else throw Error();
       } catch {
         if (!signal.aborted) setMessage("转写暂不可用，请重试或输入文字。");

@@ -117,12 +117,12 @@ def test_explicit_light_scope_keeps_other_conditions(rig):
 def test_one_shot_ends_once_and_uses_current_context(rig, end):
     machine, _ = rig
     before = persisted(machine)["synapses"]
-    decision = say(machine, "现在放首晴天听听")
+    decision = say(machine, "现在放首江南听听")
     state = machine.state
     temporary = state.working_memory
     assert decision.persistence == "one_shot" and temporary.active and temporary.expires_after_tracks == 1
     assert temporary.override_profile == "upbeat_pop" and temporary.override_track is None
-    assert "晴天" in temporary.reason and state.playing
+    assert "江南" in temporary.reason and state.playing
     machine.inject(s.MockPayload(activity="CODING", light_level="DARK", vol=91))
     revision = state.playback_revision
     assert machine.memory.target(s.Activity.CODING, s.LightLevel.DARK) == state.current_profile == "upbeat_pop"
@@ -196,7 +196,7 @@ def test_silence_interrupts_even_with_a_previous_dark_preference(rig):
     machine, _ = rig
     machine.inject(s.MockPayload(light_level="DARK"))
     say(machine, "以后晚上看书听爵士")
-    say(machine, "临时来首周杰伦")
+    say(machine, "临时来首孙燕姿")
     say(machine, "看书时保持安静")
     assert machine.state.current_profile == "SILENCE" and not machine.state.playing
     assert not machine.state.working_memory.active
@@ -206,7 +206,7 @@ def test_silence_interrupts_even_with_a_previous_dark_preference(rig):
 def test_explicit_preemption_and_immediate_silence(rig, mode):
     machine, messages = rig
     asyncio.run(machine.handle(s.ModeSwitch(payload=s.ModePayload(mode=mode))))
-    say(machine, "临时来首周杰伦")
+    say(machine, "临时来首孙燕姿")
     say(machine, "以后打游戏放爵士")
     assert machine.state.working_memory.active  # correction for another scene
     say(machine, "以后看书给我放邓紫棋")
@@ -281,7 +281,7 @@ def test_focus_progress_cancel_and_single_completion(rig, monkeypatch):
     now = [350.0]
     monkeypatch.setattr(focus_timer, "monotonic", lambda: now[0])
     say(machine, "以后写代码给我放爵士")
-    say(machine, "现在临时放首晴天")
+    say(machine, "现在临时放首江南")
     decision = say(machine, "我先写二十五分钟代码叫我")
     assert decision.seconds == 1500 and machine.state.current_profile == "acoustic_jazz"
     assert not machine.state.working_memory.active and machine.state.oled_state.oled_cue == "FOCUS_TIMER"
@@ -304,7 +304,7 @@ def test_focus_progress_cancel_and_single_completion(rig, monkeypatch):
 
 
 @pytest.mark.parametrize("text", ["讲个笑话", "今天上海天气怎么样？", "二加二等于几", "邓紫棋是谁", "陪我聊聊天",
-                                  "这张桌子是什么木头", "明天上海是晴天吗", "今天下雨了吗", "我梦见周杰伦了"])
+                                  "这张桌子是什么木头", "明天上海是晴天吗", "今天下雨了吗", "我梦见孙燕姿了"])
 def test_boundary_is_silent(rig, text):
     machine, messages = rig
     before = persisted(machine)
@@ -328,7 +328,12 @@ def test_boundary_is_silent(rig, text):
     ("放木吉他弹唱", "ONE_SHOT_PLAY", "profile", "folk_acoustic"),
     ("放邓紫棋的喜欢你", "ONE_SHOT_PLAY", "profile", "folk_acoustic"),
     ("看书时保持安静", "LONG_TERM_PREF", "profile", "SILENCE"),
-    ("临时来首周杰伦", "ONE_SHOT_PLAY", "profile", "upbeat_pop"),
+    ("临时来首孙燕姿", "ONE_SHOT_PLAY", "profile", "upbeat_pop"),
+    ("临时来首周杰伦", "ONE_SHOT_PLAY", "profile", None),
+    ("放首遇见", "ONE_SHOT_PLAY", "profile", "upbeat_pop"),
+    ("放首年少有为", "ONE_SHOT_PLAY", "profile", "upbeat_pop"),
+    ("放首特别的人", "ONE_SHOT_PLAY", "profile", "rnb_soul"),
+    ("放首李荣浩的模特", "ONE_SHOT_PLAY", "profile", "rnb_soul"),
     ("先放一首光年之外", "ONE_SHOT_PLAY", "track", "光年之外"),
     ("放首泡沫", "ONE_SHOT_PLAY", "profile", "rock_band"),
     ("来点木吉他", "ONE_SHOT_PLAY", "profile", "acoustic_jazz"),

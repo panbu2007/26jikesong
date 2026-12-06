@@ -90,9 +90,9 @@ SCENES = (
 _PROFILE_TERMS = (
     ("rock_band", r"摇滚乐?|乐队|rock", r"邓紫棋|g\.?e\.?m\.?|光年之外|泡沫|五月天"),
     ("folk_acoustic", r"民谣|不插电|原声弹唱|木吉他弹唱|弹唱|folk", r"赵雷|陈粒|宋冬野|喜欢你|后会无期|成都"),
-    ("rnb_soul", r"r\s*(?:&|and|n)?\s*b|rhythm and blues|节奏布鲁斯|灵魂乐|soul", r"陶喆|方大同|普通朋友|爱爱爱"),
+    ("rnb_soul", r"r\s*(?:&|and|n)?\s*b|rhythm and blues|节奏布鲁斯|灵魂乐|soul", r"陶喆|方大同|普通朋友|爱爱爱|特别的人|模特"),
     ("hiphop_rap", r"说唱|饶舌|嘻哈|hip[-‐‑–\s]?hop|rap", r"蛋堡|夏之禹|gai周延"),
-    ("upbeat_pop", r"流行(?:音乐|乐)?|pop", r"周杰伦|林俊杰|晴天|稻香|江南"),
+    ("upbeat_pop", r"流行(?:音乐|乐)?|pop", r"林俊杰|孙燕姿|李荣浩|陈奕迅|江南|遇见|年少有为|十年"),
     ("piano_calm", r"古典(?:钢琴|音乐)?|钢琴|纯音乐|纯器乐|轻音乐|classical(?: piano)?|piano", r"肖邦|久石让|坂本龙一"),
     ("epic_battle", r"电子(?:音乐|乐)?|电音|edm|synth|electronic|战斗配乐", ""),
     ("acoustic_jazz", r"爵士乐?|蓝调|指弹|木吉他|原声吉他|jazz|blues", ""),
@@ -125,7 +125,7 @@ HABIT = re.compile(r"以后|今后|每次|总是|习惯|默认|记住|往后|\ba
 NAMED_REQUEST = re.compile(rf"^(?:请|给我|帮我|我想|先|临时|现在|这次)*(?:点播|(?:播放|点|放|听|来)(?:一曲|{NUMBER}首|首))")
 MUSIC_REQUEST = re.compile(rf"(?:[来放听换选挑](?:{NUMBER}首|首|点)|点播|播放《|推荐(?:首|{NUMBER}首))")
 TIME = re.compile(rf"({NUMBER}|半)(个?小时|分钟|分(?!钟)|秒钟?)")
-TITLES = r"光年之外|晴天|泡沫|稻香|喜欢你|后会无期"
+TITLES = r"光年之外|泡沫|江南|遇见|年少有为|特别的人|喜欢你|后会无期"
 OFF = r"关掉|关闭|取消|停止|停掉|不要|去掉|撤掉|关了|关上|关.{0,2}声"
 BOUNDARY = re.compile(r"天气|气温|百科|新闻|股票|股价|笑话|算术|计算一下|聊聊天|陪我聊|下雨了?[吗没]|会下雨|下不下雨|"
                       r"(?:今天|明天|后天|外面).{0,10}(?:是|会是|是不是)(?:晴天|阴天|多云)|"
@@ -274,14 +274,14 @@ def local_route(utterance: str) -> RouteDecision:
         ("VOCAL_OFF", r"没人声|无人声|不要.*(?:人声|歌词)|去掉.*(?:人声|歌词)|人声太吵|纯器乐|换成纯音乐", "换成纯器乐"),
         ("VOCAL_ON", r"(?:来|要|加|带|有|换).{0,4}人声", "加一点人声"),
         ("ENERGY_UP", r"轻快|欢快|燃一点|燃些|更燃|高燃|鼓点|节奏.*(?:快|强)|能量.*(?:高|提)", "节奏轻快一点"),
-        ("ENERGY_DOWN", r"舒缓|慢一点|慢些|柔和|放慢|能量.*(?:低|降)", "节奏放缓一点"),
+        ("ENERGY_DOWN", r"舒缓|慢一点|慢些|柔和|[轻温]柔一点|放慢|能量.*(?:低|降)", "节奏放缓一点"),
     ):
         if re.search(pattern, text):
             return RouteDecision(intent=Intent.TUNE_DIMENSION, dimension=dimension, reply_tts=reply)
 
     for action, pattern, reply in (
         ("VOLUME_UP", r"(?:音量|声音).*(?:高|大|加|升)|大声[点些]|调高音量", "音量已调高"),
-        ("VOLUME_DOWN", r"(?:音量|声音).*(?:低|小|减|降)|小声[点些]|调低音量", "音量已调低"),
+        ("VOLUME_DOWN", r"(?:音量|声音).*(?:低|小|减|降)|小声[点些]|小点声|轻一点|调低音量", "音量已调低"),
         ("NEXT", r"[下换]一?首|切歌", "换下一首"),
         ("PAUSE", r"暂停|停一下|停播|嘘|别放了|不要放了|静音|安静", "已暂停"),
     ):
@@ -316,7 +316,7 @@ SYSTEM_PROMPT = (
     "说唱/hip-hop/rap=hiphop_rap，摇滚/rock=rock_band，电子/EDM=epic_battle，安静偏好=SILENCE。"
     "只指定标准流派时只填 profile。长期点名歌手、歌名或细分风格时，用 custom_query 保留检索词。"
     "例如以后看书给我放邓紫棋用 LONG_TERM_PREF、STUDY、rock_band、custom_query=邓紫棋。"
-    "赵雷或喜欢你用 folk_acoustic，陶喆或方大同用 rnb_soul，周杰伦或晴天用 upbeat_pop。"
+    "赵雷或喜欢你用 folk_acoustic，陶喆或方大同用 rnb_soul，林俊杰、孙燕姿、江南或遇见用 upbeat_pop。"
     "看书时放王菲的歌用 LONG_TERM_PREF、STUDY、custom_query=王菲，未知流派可用 upbeat_pop。"
     "临时按氛围、时段或心情选歌用 ONE_SHOT_PLAY，直接填最契合的 profile。只有同时点名歌手或曲目才填 track。"
     "夜晚/深夜/睡前/温柔/晚风选 folk_acoustic 或 acoustic_jazz，助眠/冥想/安静/治愈/清晨选 piano_calm，"
@@ -326,7 +326,8 @@ SYSTEM_PROMPT = (
     "这些都是单次点播，当下的活动和心情可以帮助你选歌。"
     "单说来一首或再来一首可用 ONE_SHOT_PLAY、track_count=1，沿用当前声场。"
     "播放或继续用 PLAYBACK_CONTROL、RESUME，暂停用 PAUSE，下一首或换首用 NEXT。"
-    "连续调节能量或人声用 TUNE_DIMENSION。"
+    "“声音轻一点”“轻一点”“小点声”用 PLAYBACK_CONTROL、VOLUME_DOWN。"
+    "连续调节能量或人声用 TUNE_DIMENSION，“轻柔一点”“温柔一点”用 ENERGY_DOWN。"
     "雨声用 rain，柴火白噪音用 campfire，关闭环境音用 enabled=false。历史回播用 HISTORY_RECALL。"
     "专注计时单位为秒。安静书房交谈闪避开关用 QUIET_DUCKING_MODE。"
     + json.dumps(RouteDecision.model_json_schema(), ensure_ascii=False)
@@ -342,27 +343,32 @@ class LlmRouter:
         return bool(self.settings.LLM_API_KEY.get_secret_value().strip())
 
     async def route(self, text: str, on_fallback: Callable[[], None] | None = None) -> RouteDecision:
-        if self.remote_enabled:
-            text = normalize_utterance(text)
-            try:
-                async with asyncio.timeout(6), httpx.AsyncClient(timeout=6, transport=self.transport) as client:
-                    obj = await chat_object(client, self.settings, self.settings.LLM_MODEL, [
-                        {"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}])
+        if not self.remote_enabled:
+            return local_route(text)
+        text = normalize_utterance(text)
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}]
+        normalized = re.sub(r"\s+", "", text)
+        boundary = BOUNDARY.search(normalized)
+        local_decision = None
+        async with httpx.AsyncClient(timeout=6, transport=self.transport) as client:
+            for model in self.settings.llm_model_chain():
+                try:
+                    async with asyncio.timeout(6):
+                        obj = await chat_object(client, self.settings, model, messages)
                     decision = RouteDecision.model_validate(obj)
-                    normalized = re.sub(r"\s+", "", text)
-                    boundary = BOUNDARY.search(normalized)
-                    if boundary and not (NAMED_REQUEST.match(normalized) or MUSIC_REQUEST.search(normalized)):
-                        return RouteDecision(intent=Intent.OUT_OF_SCOPE)
-                    if not boundary and decision.intent == Intent.OUT_OF_SCOPE:
-                        fallback = local_route(text)
-                        if fallback.intent != Intent.OUT_OF_SCOPE:
-                            if on_fallback:
-                                on_fallback()
-                            return fallback
-                    if decision.intent == Intent.LONG_TERM_PREF and not decision.custom_query:
-                        decision.custom_query = local_route(text).custom_query
-                    return decision
-            except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, IndexError, KeyError):
-                if on_fallback:
-                    on_fallback()
-        return local_route(text)
+                except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, IndexError, KeyError) as exc:
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
+                        break
+                    continue
+                if boundary and not (NAMED_REQUEST.match(normalized) or MUSIC_REQUEST.search(normalized)):
+                    return RouteDecision(intent=Intent.OUT_OF_SCOPE)
+                if not boundary and decision.intent == Intent.OUT_OF_SCOPE:
+                    local_decision = local_decision or local_route(text)
+                    if local_decision.intent != Intent.OUT_OF_SCOPE:
+                        continue
+                if decision.intent == Intent.LONG_TERM_PREF and not decision.custom_query:
+                    decision.custom_query = (local_decision or local_route(text)).custom_query
+                return decision
+        if on_fallback:
+            on_fallback()
+        return local_decision or local_route(text)

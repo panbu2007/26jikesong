@@ -25,7 +25,7 @@ import type { WebAudioEngine } from "../audio/WebAudioEngine";
 import { taffyClips } from "./TaffyFrames";
 
 const scripts = [
-  "以后看书给我放邓紫棋", "现在临时放首晴天", "人声太吵换成纯器乐", "背景叠一层窗外雨声",
+  "以后看书给我放邓紫棋", "现在临时放首江南", "人声太吵换成纯器乐", "背景叠一层窗外雨声",
   "专注 15 秒后提醒我休息", "放刚才打游戏那首", "今天上海天气怎么样？",
 ];
 

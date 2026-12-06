@@ -75,6 +75,7 @@ def test_genre_and_artist_preferences_keep_distinct_search_semantics():
 
 @pytest.mark.parametrize(("query", "artist", "title", "genre"), [
     ("林俊杰 江南", "林俊傑", "江南", "upbeat_pop"), ("陶喆 普通朋友", "David Tao", "普通朋友", "rnb_soul"),
+    ("孙燕姿 遇见", "孫燕姿", "遇见", "upbeat_pop"), ("李荣浩 模特", "李榮浩", "模特", "rnb_soul"),
     ("陈粒 奇妙能力歌", "陳粒", "奇妙能力歌", "folk_acoustic"), ("赵雷 成都", "趙雷", "成都", "folk_acoustic"),
     ("五月天 倔强", "Mayday", "倔强", "rock_band"), ("GAI周延 华夏", "GAI", "华夏", "hiphop_rap"),
     ("邓紫棋 光年之外", "G.E.M. 鄧紫棋", "光年之外", "rock_band"),
