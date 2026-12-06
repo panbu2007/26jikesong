@@ -432,6 +432,33 @@ def test_remote_fallback_publishes_thinking_first(paths, failure):
             assert observed == ["THINKING"] and any("本地规则" in log for log in logs)
 
 
+def test_pause_supersedes_pending_cloud_playback_on_same_socket(paths):
+    release = Event()
+
+    async def slow(request):
+        assert await asyncio.to_thread(release.wait, 5)
+        decision = {"intent": "PLAYBACK_CONTROL", "action": "RESUME", "reply_tts": "继续播放"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(decision)}}]})
+
+    with TestClient(cloud_app(paths, slow)) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "USER_UTTERANCE_TEXT", "payload": {"text": "恢复音乐"}})
+        while True:
+            msg = ws.receive_json()
+            if msg["type"] == "STATE_SNAPSHOT" and msg["payload"]["oled_state"]["oled_cue"] == "THINKING":
+                break
+        ws.send_json({"type": "SET_PLAYING", "request_id": "pause", "payload": {"playing": False}})
+        while (msg := ws.receive_json()).get("request_id") != "pause":
+            assert msg["type"] != "AUDIO_COMMAND"
+        assert not msg["payload"]["playing"]
+        release.set()
+        while True:
+            msg = ws.receive_json()
+            assert msg["type"] != "AUDIO_COMMAND"
+            if msg["type"] == "BRAIN_LOG" and "较早的播放指令" in msg["payload"]["message"]:
+                break
+        assert not client.get("/api/state").json()["playing"]
+
+
 def test_slow_request_allows_sensor_events_on_same_socket(paths):
     release = Event()
     async def slow(request):

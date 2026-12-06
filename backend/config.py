@@ -26,6 +26,8 @@ class Settings(BaseModel):
     VLM_MODEL: str = "qwen3-vl-plus"
     ASR_MODEL: str = "qwen3-omni-flash"
     ASR_FALLBACK_MODELS: str = ""
+    LOCAL_ASR_BASE: str = ""
+    LOCAL_ASR_MODEL: str = "Qwen/Qwen3-ASR-0.6B"
     ESP32_SERIAL_PORT: str = "AUTO"
     ESP32_BAUDRATE: int = Field(default=115200, gt=0)
     OLED_DRIVER_MODE: DriverMode = "SPI_7PIN"
@@ -39,6 +41,12 @@ class Settings(BaseModel):
 
     def asr_model_chain(self) -> list[str]:
         return _model_chain(self.ASR_MODEL, self.ASR_FALLBACK_MODELS)
+
+    def local_asr_enabled(self) -> bool:
+        return bool(self.LOCAL_ASR_BASE.strip())
+
+    def asr_enabled(self) -> bool:
+        return self.local_asr_enabled() or bool(self.LLM_API_KEY.get_secret_value().strip())
 
     @classmethod
     def load(cls, env_path: Path = ROOT / ".env") -> "Settings":

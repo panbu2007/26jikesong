@@ -1,8 +1,8 @@
 import type { AmbientId, AudioCommand, Chime, Library, Profile, Snapshot, Spectrum, Track } from "../contracts";
 import pcmWorkletUrl from "./pcm.worklet.js?url&no-inline";
 
-type Voice = { gain: GainNode; stop: () => void; media?: HTMLAudioElement };
-type Playing = { key: string; voice: Voice; began: number };
+type Voice = { gain: GainNode; stop: () => void; media?: HTMLAudioElement; setPaused?: (paused: boolean) => void };
+type Playing = { key: string; revision: number; voice: Voice; offset: number; began: number };
 
 function ramp(param: AudioParam, target: number, now: number, duration: number) {
   if (typeof param.cancelAndHoldAtTime === "function") param.cancelAndHoldAtTime(now);
@@ -22,8 +22,8 @@ export class WebAudioEngine {
   private analyser?: AnalyserNode;
   private active?: Playing;
   private pending?: Playing;
-  private playbackRevision?: number;
-  private rest?: { key: string; seconds: number };
+  private paused?: Playing;
+  private retiring = new Map<Voice, number>();
   private ambient?: Voice;
   private ambientKey?: string;
   private audition?: Voice;
@@ -39,7 +39,7 @@ export class WebAudioEngine {
   private keepAliveOsc?: OscillatorNode;
   private keepAliveGain?: GainNode;
   private keepAliveTimer = 0;
-  onFinished: (seconds: number) => void = () => {};
+  onFinished: (seconds: number, revision: number) => void = () => {};
   onNotice: (text: string) => void = () => {};
   onStateChange: () => void = () => {};
 
@@ -58,7 +58,7 @@ export class WebAudioEngine {
   synthFallback(track: Track, channel: "music" | "ambient" = "music") {
     if (channel === "ambient")
       return this.ambientKey === track.url && !!this.ambient && !this.ambient.media;
-    return !this.pending && !!this.active?.key.endsWith("/" + track.url) && !this.active.voice.media;
+    return !this.pending && this.active?.key === track.url && !this.active.voice.media;
   }
 
   private context() {
@@ -166,7 +166,18 @@ export class WebAudioEngine {
   private retire(voice: Voice | undefined, duration = 0.05) {
     if (!voice) return;
     ramp(voice.gain.gain, 0, this.ctx!.currentTime, duration);
-    window.setTimeout(() => voice.stop(), duration * 1000 + 40);
+    this.retiring.set(voice, window.setTimeout(() => {
+      this.retiring.delete(voice);
+      voice.stop();
+    }, duration * 1000 + 40));
+  }
+
+  private finishFades() {
+    for (const [voice, timer] of this.retiring) {
+      clearTimeout(timer);
+      voice.stop();
+    }
+    this.retiring.clear();
   }
 
   private synth(profile: Profile, bus: AudioNode, ended?: () => void, elapsed = 0): Voice {
@@ -180,7 +191,7 @@ export class WebAudioEngine {
     // Eight bars form a finite track, including when the entire catalog is synthesized.
     const end = ctx.currentTime + Math.max(0, 64 * step - elapsed);
     let completed = false;
-    let beat = 0,
+    let beat = Math.floor(elapsed / step),
       next = ctx.currentTime + 0.015;
     const schedule = () => {
       if (ctx.state !== "running" || completed) return;
@@ -210,9 +221,10 @@ export class WebAudioEngine {
         beat++;
       }
     };
-    schedule();
+    queueMicrotask(schedule);
     const timer = window.setInterval(schedule, 90);
     voice.stop = () => {
+      completed = true;
       clearInterval(timer);
       filter.disconnect();
       voice.gain.disconnect();
@@ -236,19 +248,17 @@ export class WebAudioEngine {
     media.loop = loop;
     const source = ctx.createMediaElementSource(media);
     source.connect(voice.gain);
-    let disposed = false,
-      reported = false;
+    let disposed = false, paused = false, reported = false, attempt = 0, timer = 0;
     const fail = () => {
-      if (!disposed && !reported) {
+      if (!disposed && !paused && !reported) {
         reported = true;
         clearTimeout(timer);
         failed();
       }
     };
-    const timer = window.setTimeout(fail, 12000);
     media.onplaying = () => {
+      if (disposed || paused || media.paused) return;
       clearTimeout(timer);
-      media.onplaying = null;
       ready?.();
     };
     media.onended = ended;
@@ -257,14 +267,20 @@ export class WebAudioEngine {
       media.onloadedmetadata = () => {
         media.currentTime = Math.min(start, media.duration || start);
       };
-    if (track.url.startsWith("/audio/") || /^\/api\/netease\/stream\/[1-9]\d*$/.test(track.url)) {
-      media.src = track.url;
-      void media.play().catch(fail);
-    } else {
-      queueMicrotask(fail);
-    }
+    const valid = track.url.startsWith("/audio/") || /^\/api\/netease\/stream\/[1-9]\d*$/.test(track.url);
+    if (valid) media.src = track.url;
     voice.media = media;
+    voice.setPaused = (value) => {
+      const token = ++attempt;
+      paused = value;
+      clearTimeout(timer);
+      if (paused) return media.pause();
+      timer = window.setTimeout(fail, 12000);
+      if (valid) void media.play().catch(() => { if (attempt === token) fail(); });
+      else queueMicrotask(fail);
+    };
     voice.stop = () => {
+      if (disposed) return;
       disposed = true;
       clearTimeout(timer);
       media.onended = media.onerror = media.onloadedmetadata = media.onplaying = null;
@@ -274,54 +290,81 @@ export class WebAudioEngine {
       source.disconnect();
       voice.gain.disconnect();
     };
+    voice.setPaused(false);
     return voice;
   }
 
-  private deck(profile: Profile, track: Track | null, duration: number, force = false) {
-    const key = profile.id + "/" + (track?.url ?? "synth");
-    if (!force && this.pending?.key === key) return;
+  private deck(profile: Profile, track: Track | null, revision: number) {
+    const key = track?.url ?? profile.id;
+    const target = this.pending ?? this.active;
+    if (target?.revision === revision && target.key === key) return;
     this.pending?.voice.stop();
     this.pending = undefined;
-    if (!force && this.active?.key === key) return;
-    const start = !force && this.rest?.key === key ? this.rest.seconds : 0;
-    this.rest = undefined;
+    this.finishFades();
+    if (this.active?.key === key) {
+      if (this.active.revision === revision) return;
+      // Replaying a single-track playlist must never crossfade the file into itself.
+      this.active.voice.stop();
+      this.active = undefined;
+    }
+    const held = this.paused;
+    this.paused = undefined;
+    if (held?.voice.setPaused) {
+      this.pending = held;
+      held.voice.setPaused(false);
+      return;
+    }
+    const start = held?.offset ?? 0;
     let playing: Playing;
     const ended = () => {
-      if (this.active === playing && !this.pending) this.onFinished(this.elapsed());
+      if (this.active === playing && !this.pending) this.onFinished(this.elapsed(), revision);
     };
     // Keep the outgoing deck audible during CDN resolution and initial buffering.
     const ready = () => {
       if (this.pending !== playing) return;
+      const duration = this.active ? 1.5 : 0.04;
       this.retire(this.active?.voice, duration);
       this.active = playing;
       this.pending = undefined;
-      playing.began = performance.now() - start * 1000;
+      playing.began = this.ctx!.currentTime - playing.offset;
       ramp(playing.voice.gain.gain, 1, this.ctx!.currentTime, duration);
     };
     const failed = () => {
       if (this.pending !== playing && this.active !== playing) return;
-      const elapsed = voice.media?.currentTime || start;
+      const elapsed = voice.media?.currentTime || playing.offset;
       voice.stop();
+      playing.offset = elapsed;
       playing.voice = this.synth(profile, this.music!, ended, elapsed);
       if (this.pending === playing) ready();
       else {
-        playing.began = performance.now() - elapsed * 1000;
+        playing.began = this.ctx!.currentTime - elapsed;
         ramp(playing.voice.gain.gain, 1, this.ctx!.currentTime, 0.15);
       }
       this.onNotice("音源暂不可播放，已切换合成音色");
     };
-    const voice = track
+    const voice = track && !held
       ? this.file(track, this.music!, false, ended, failed, start, ready)
       : this.synth(profile, this.music!, ended, start);
-    this.pending = playing = { key, voice, began: performance.now() };
-    if (!track) ready();
+    this.pending = playing = { key, revision, voice, offset: start, began: this.ctx!.currentTime };
+    if (!voice.media) ready();
+  }
+
+  private pauseMusic() {
+    const target = this.pending ?? this.active;
+    if (!target) return;
+    target.offset = this.elapsed();
+    if (target.voice.setPaused) target.voice.setPaused(true);
+    else target.voice.stop();
+    if (this.active && this.active !== target) this.active.voice.stop();
+    this.paused = target;
+    this.active = this.pending = undefined;
   }
 
   elapsed() {
-    if (this.pending) return this.pending.voice.media?.currentTime ?? 0;
+    if (this.pending) return this.pending.voice.media?.currentTime || this.pending.offset;
     return (
       this.active?.voice.media?.currentTime ??
-      (this.active ? (performance.now() - this.active.began) / 1000 : 0)
+      (this.active ? this.ctx!.currentTime - this.active.began : this.paused?.offset ?? 0)
     );
   }
 
@@ -375,26 +418,28 @@ export class WebAudioEngine {
   }
 
   sync(state: Snapshot, library: Library) {
-    if (!this.enabled) return;
+    if (!this.ctx) return;
     const profile = library.profiles.find((p) => p.id === state.current_profile);
+    const muted = !state.playing || !profile;
+    if (muted) {
+      this.pauseMusic();
+      this.setAmbient(null, library);
+      this.finishFades();
+    }
+    const key = state.current_track?.url ?? state.current_profile;
+    if (this.paused && (this.paused.key !== key || this.paused.revision !== state.playback_revision)) {
+      if (this.paused.voice.media) this.paused.voice.stop();
+      this.paused = undefined;
+    }
+    if (!this.enabled) return;
     const now = this.ctx!.currentTime,
       volume = state.esp32.vol * 0.006;
     if (Math.abs(this.master!.gain.value - volume) > 0.002)
       this.master!.gain.setTargetAtTime(volume, now, 0.04);
-    if (this.playbackRevision !== state.playback_revision) {
-      this.rest = undefined;
-      this.playbackRevision = state.playback_revision;
+    if (!muted) {
+      this.deck(profile, state.current_track, state.playback_revision);
+      this.setAmbient(state.ambient_layer ?? (state.rain_enabled ? "rain" : null), library);
     }
-    if (state.playing && profile) this.deck(profile, state.current_track, 1.5);
-    else if (this.active || this.pending) {
-      if (profile) this.rest = { key: (this.pending ?? this.active)!.key, seconds: this.elapsed() };
-      this.pending?.voice.stop();
-      this.pending = undefined;
-      this.retire(this.active?.voice, 0.25);
-      this.active = undefined;
-    }
-    const muted = !state.playing || state.current_profile === "SILENCE";
-    this.setAmbient(muted ? null : state.ambient_layer ?? (state.rain_enabled ? "rain" : null), library);
     const quiet = state.study_quiet_ducking && !muted;
     if (this.quietEnabled && !quiet) {
       this.conversationUntil = 0;
@@ -508,15 +553,10 @@ export class WebAudioEngine {
     }
   }
 
-  command(cmd: AudioCommand, library: Library) {
+  command(cmd: AudioCommand) {
     if (!this.enabled) return;
-    if (cmd.command === "CROSSFADE_TO" && (this.active || this.pending)) {
-      const profile = library.profiles.find((p) => p.id === cmd.profile);
-      if (profile) this.deck(profile, cmd.track, cmd.duration_s, true);
-    } else if (cmd.command === "PLAY_TTS_OR_CHIME") {
-      void this.feedbackAudio(cmd);
-    }
-    // Gaze and focus SET_DUCKING hints follow the actual local recording or audible cue.
+    // Only snapshots own music playback. Feedback is a one-shot event.
+    if (cmd.command === "PLAY_TTS_OR_CHIME") void this.feedbackAudio(cmd);
   }
 
   preview(profile: Profile, done: () => void) {
@@ -563,16 +603,25 @@ export class WebAudioEngine {
     clearTimeout(this.auditionTimeout);
     clearInterval(this.keepAliveTimer);
     this.feedback?.abort();
+    this.finishFades();
     this.active?.voice.stop();
     this.pending?.voice.stop();
+    if (this.paused?.voice.media) this.paused.voice.stop();
+    this.active = this.pending = this.paused = undefined;
     this.ambient?.stop();
     this.audition?.stop();
+    this.ambient = this.audition = undefined;
+    this.ambientKey = undefined;
     this.keepAliveOsc?.stop();
     this.keepAliveOsc?.disconnect();
     this.keepAliveGain?.disconnect();
+    this.keepAliveOsc = undefined;
+    this.keepAliveGain = undefined;
+    this.pcmModule = undefined;
     if (this.ctx) {
       this.ctx.onstatechange = null;
       void this.ctx.close();
+      this.ctx = undefined;
     }
   }
 }

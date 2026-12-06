@@ -132,7 +132,6 @@ export function Injection({ state, inject, online }: ControlProps) {
   const [open, setOpen] = useState(true);
   const [candidate, setCandidate] = useState(false);
   const [cue, setCue] = useState<Cue>("SYNAPSE_WINK");
-  const distance = state.esp32.dist_cm;
   return (
     <section className="panel injector">
       <button className="panel-head drawer-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -187,20 +186,6 @@ export function Injection({ state, inject, online }: ControlProps) {
               </button>
             </div>
           </div>
-          <label className="field-label distance">
-            <span>模拟入座距离</span>
-            <b className="mono">{distance == null ? "未接入" : `${distance.toFixed(1)} cm`}</b>
-          </label>
-          <input
-            className="distance-range"
-            aria-label="模拟入座距离"
-            type="range"
-            min="0"
-            max="400"
-            step="0.5"
-            value={distance ?? 400}
-            onChange={(e) => inject({ dist_cm: Number(e.target.value) })}
-          />
           <label className="field-label distance" htmlFor="encoder-volume">
             <span>旋钮音量</span>
             <b className="mono">{state.esp32.vol}%</b>
@@ -228,9 +213,10 @@ export function Injection({ state, inject, online }: ControlProps) {
               <Fingerprint />
               金属触摸
             </span>
-            <button className="small-action" onClick={() => inject({ tap_action: "double_tap" })}>
-              模拟双击
-            </button>
+            <div className="tiny-actions">
+              <button onClick={() => inject({ tap_action: "single_tap" })}>单击</button>
+              <button onClick={() => inject({ tap_action: "double_tap" })}>双击</button>
+            </div>
           </div>
           <div className="control-row">
             <span>手势反射</span>

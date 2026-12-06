@@ -10,14 +10,60 @@ export function useConsole() {
   const [notice, setNotice] = useState("");
   const [engine] = useState(() => new WebAudioEngine());
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [localOutput, setLocalOutput] = useState(false);
+  const ownsOutput = useRef(false);
   const socket = useRef<WebSocket | null>(null);
   const latest = useRef<Snapshot | undefined>(undefined);
   const catalog = useRef<Library | undefined>(undefined);
+  const pending = useRef<{ requestId: string; playing: boolean } | null>(null);
   const send = useCallback((message: ClientMessage) => {
     if (socket.current?.readyState !== WebSocket.OPEN) return false;
     socket.current.send(JSON.stringify(message));
     return true;
   }, []);
+
+  const reconcile = useCallback(() => {
+    const snapshot = latest.current;
+    if (!snapshot) return;
+    const next = pending.current ? { ...snapshot, playing: pending.current.playing } : snapshot;
+    setState(next);
+    if (catalog.current) engine.sync(ownsOutput.current ? next : { ...next, playing: false }, catalog.current);
+  }, [engine]);
+
+  const togglePlayback = () => {
+    if (!latest.current) return;
+    const playing = !(pending.current?.playing ?? latest.current.playing);
+    const requestId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    if (!send({ type: "SET_PLAYING", payload: { playing }, request_id: requestId })) {
+      setNotice("播放控制未送达，正在重新连接");
+      return;
+    }
+    pending.current = { requestId, playing };
+    reconcile();
+  };
+
+  // All tabs control the instrument, but only one unlocked tab renders the shared music.
+  useEffect(() => {
+    if (!online || !audioEnabled) return;
+    const controller = new AbortController();
+    const grant = () => {
+      if (controller.signal.aborted) return;
+      ownsOutput.current = true;
+      setLocalOutput(true);
+      reconcile();
+      return new Promise<void>(resolve => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
+    };
+    if (navigator.locks) {
+      void navigator.locks.request("synapbox-audio-output", { signal: controller.signal }, grant)
+        .catch(() => { if (!controller.signal.aborted) setNotice("浏览器未授予此标签页音频输出权限"); });
+    } else void grant();
+    return () => {
+      ownsOutput.current = false;
+      setLocalOutput(false);
+      reconcile();
+      controller.abort();
+    };
+  }, [online, audioEnabled, reconcile]);
 
   useEffect(() => {
     let alive = true,
@@ -30,8 +76,7 @@ export function useConsole() {
     engine.onStateChange = () => {
       if (!alive) return;
       setAudioEnabled(engine.enabled);
-      if (engine.enabled && socket.current?.readyState === WebSocket.OPEN && latest.current && catalog.current)
-        engine.sync(latest.current, catalog.current);
+      reconcile();
     };
     const unlock = () => {
       if (!engine.enabled) void engine.unlock().catch(() => {});
@@ -48,7 +93,7 @@ export function useConsole() {
         if (!alive || token !== request) return;
         catalog.current = result;
         setLibrary(result);
-        if (latest.current) engine.sync(latest.current, result);
+        reconcile();
       } catch {
         if (alive && token === request) {
           setNotice("曲库暂未就绪，正在重试");
@@ -71,10 +116,10 @@ export function useConsole() {
             void loadLibrary();
           }
           latest.current = next;
-          setState(next);
+          if (message.request_id === pending.current?.requestId) pending.current = null;
+          reconcile();
           setOnline(true);
           delay = 400;
-          if (catalog.current) engine.sync(next, catalog.current);
         } else if (message.type === "BRAIN_LOG") {
           const log = message.payload;
           setLogs((previous) =>
@@ -82,34 +127,34 @@ export function useConsole() {
               ? previous
               : [log, ...previous].slice(0, 100),
           );
-        } else if (catalog.current) engine.command(message.payload, catalog.current);
+        } else if (ownsOutput.current) engine.command(message.payload);
       };
       ws.onerror = () => ws.close();
       ws.onclose = () => {
         if (!alive) return;
         setOnline(false);
         libraryVersion = -1;
-        // Silence a disconnected tab; the next handshake reconciles current playback.
-        if (latest.current && catalog.current)
-          engine.sync({ ...latest.current, playing: false, rain_enabled: false, ambient_layer: null }, catalog.current);
+        pending.current = null;
+        if (latest.current) latest.current = { ...latest.current, playing: false };
+        reconcile();
         retry = window.setTimeout(connect, delay);
         delay = Math.min(delay * 2, 4000);
       };
     };
     connect();
-    engine.onFinished = (elapsed_s) =>
+    engine.onFinished = (elapsed_s, playback_revision) =>
       send({
         type: "TRACK_EVENT",
         payload: {
           event: "TRACK_FINISHED",
           elapsed_s,
-          playback_revision: latest.current?.playback_revision,
+          playback_revision,
         },
       });
     engine.onNotice = setNotice;
     let sentSound = false;
     const timer = window.setInterval(() => {
-      if (!engine.enabled) return;
+      if (!ownsOutput.current || !engine.enabled) return;
       if (engine.sounding || sentSound) {
         send({
           type: "SPECTRUM_FRAME",
@@ -128,9 +173,10 @@ export function useConsole() {
       clearInterval(timer);
       controller.abort();
       socket.current?.close();
+      pending.current = null;
       engine.dispose();
     };
-  }, [engine, send]);
+  }, [engine, send, reconcile]);
 
   useEffect(() => {
     if (!notice) return;
@@ -147,5 +193,5 @@ export function useConsole() {
       setNotice("曲库刷新失败，请检查后端连接");
     }
   };
-  return { state, library, logs, online, engine, audioEnabled, send, rescan, notice, setNotice };
+  return { state, library, logs, online, engine, audioEnabled, localOutput, togglePlayback, send, rescan, notice, setNotice };
 }

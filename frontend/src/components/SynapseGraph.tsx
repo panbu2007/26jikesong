@@ -88,20 +88,36 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
                 <path
                   d={path}
                   fill="none"
-                  stroke={updated ? "#e7b879" : selected ? "#c2ed83" : "#718878"}
+                  stroke={updated ? "#d97706" : selected ? "#158050" : "#b5c2ba"}
                   strokeDasharray={dark ? "5 4" : undefined}
-                  opacity={selected || updated ? 1 : 0.7}
-                  strokeWidth={0.65 + edge.weight * 3.8}
+                  strokeLinecap="round"
+                  opacity={selected || updated ? 1 : 0.72}
+                  strokeWidth={0.8 + edge.weight * 3.8}
                 />
                 {(updated || (selected && !state.working_memory.active)) && (
-                  <circle r={updated ? 4 : 3} fill={updated ? "#f9d29f" : "#e2ffc0"} className="signal-pulse">
+                  <circle
+                    r={updated ? 4.2 : 3.5}
+                    fill={updated ? "#f59e0b" : "#10b981"}
+                    stroke="#ffffff"
+                    strokeWidth="1.4"
+                    className="signal-pulse"
+                  >
                     <animateMotion dur={updated ? "0.8s" : "3s"} repeatCount="indefinite" path={path} />
                   </circle>
                 )}
                 {(selected || updated) && (
                   <g transform={"translate(" + badgeX + "," + badgeY + ")"}>
-                    <rect x="-17" y="-9" width="34" height="17" rx="3" fill={updated ? "#433321" : "#242e21"} />
-                    <text className="svg-code" textAnchor="middle" y="3" fill={updated ? "#ffdcad" : "#ceeb9c"}>
+                    <rect
+                      x="-19"
+                      y="-9.5"
+                      width="38"
+                      height="19"
+                      rx="5"
+                      fill={updated ? "#fef3c7" : "#e6f6ee"}
+                      stroke={updated ? "#f59e0b" : "#75d4a6"}
+                      strokeWidth="1"
+                    />
+                    <text className="svg-code" textAnchor="middle" y="3.2" fill={updated ? "#b45309" : "#0e5a3a"}>
                       {edge.weight.toFixed(2)}
                     </text>
                   </g>
@@ -115,8 +131,8 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
               Icon = icons[i];
             return (
               <g key={id} className={selected ? "source-node active" : "source-node"}>
-                <rect x="7" y={y - 21} width="134" height="42" rx="4" />
-                <Icon x="17" y={y - 8} width="16" height="16" strokeWidth="1.6" />
+                <rect x="7" y={y - 21} width="134" height="42" rx="7" />
+                <Icon x="17" y={y - 8} width="16" height="16" strokeWidth="1.7" />
                 <text x="42" y={y - 2} className="svg-name">
                   {activityNames[id]}
                 </text>
@@ -136,7 +152,7 @@ export default function SynapseGraph({ state, library }: { state: Snapshot; libr
             return (
               <g className={selected ? "target-node active" : "target-node"} key={id}>
                 <title>{label}</title>
-                <rect x="366" y={y - 11.5} width="146" height="23" rx="4" />
+                <rect x="366" y={y - 11.5} width="146" height="23" rx="6" />
                 <circle cx="366" cy={y} r="3.2" />
                 <foreignObject x="377" y={y - 11} width="118" height="22">
                   <div className="svg-target">{label}</div>

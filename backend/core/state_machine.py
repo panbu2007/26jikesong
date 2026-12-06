@@ -42,6 +42,7 @@ class StateMachine:
         self.library, self.memory, self.emit = library, memory, emit
         self.netease = netease
         self.prior_revision = 0
+        self.player_input_revision = 0
         self.last_active_activity: s.Activity = s.Activity.STUDY
         self.gate, self.timer = SceneGate(), FocusTimer()
         self.router = LlmRouter(settings, transport)
@@ -56,7 +57,7 @@ class StateMachine:
             **memory.state.model_dump(by_alias=True), activity=s.Activity.STUDY,
             dwell_seconds=DWELL_SECONDS[memory.state.mode], light_level=self.mock_telemetry.light_level,
             esp32=self.mock_telemetry, oled_driver_mode=settings.OLED_DRIVER_MODE,
-            current_profile=profile, cloud_asr_available=self.router.remote_enabled, oled_state=s.OledStatePayload())
+            current_profile=profile, cloud_asr_available=settings.asr_enabled(), oled_state=s.OledStatePayload())
         self.state.current_track = self.context_track(profile)
         self.state.oled_state.title = library.title(profile, self.state.current_track)
         self.oled_revision = 0
@@ -84,8 +85,8 @@ class StateMachine:
     def current_snapshot(self) -> s.SystemStateSnapshot:
         return self.state.model_copy(update={"oled_state": self.oled_output()[1]})
 
-    def snapshot(self) -> None:
-        self.emit(s.SnapshotMessage(payload=self.current_snapshot()))
+    def snapshot(self, request_id: str | None = None) -> None:
+        self.emit(s.SnapshotMessage(payload=self.current_snapshot(), request_id=request_id))
 
     def log(self, brain: s.Brain, message: str) -> None:
         self.emit(s.BrainLog(payload=s.BrainLogPayload(
@@ -361,6 +362,8 @@ class StateMachine:
                 self.last_volume_reward = now
 
     def tap(self, action: s.TapAction) -> None:
+        if action != "none":
+            self.player_input_revision += 1
         if action == "single_tap":
             self.play(not self.state.playing)
         elif action == "double_tap":
@@ -488,10 +491,17 @@ class StateMachine:
                 self.log("FAST_BRAIN", "曲库直点 · 曲目未收录，请刷新曲库")
                 return
         reason = "曲库直点播放"
+        self.player_input_revision += 1
+        state = self.state
+        if (state.working_memory.active and state.working_memory.reason == reason
+                and state.current_profile == data.profile and state.current_track == track):
+            if not state.playing:
+                self.play(True)
+            return
         self.one_shot(data.profile, track, reason, 1)
         self.log("FAST_BRAIN", f"{reason} · {self.library.title(data.profile, track)}")
 
-    def focus(self, decision: RouteDecision) -> None:
+    def focus(self, decision: RouteDecision, *, start_playback: bool = True) -> None:
         state = self.state
         if decision.action == "CANCEL":
             self.timer.stop()
@@ -508,10 +518,11 @@ class StateMachine:
             if decision.context_activity != s.Activity.EMPTY:
                 self.last_active_activity = decision.context_activity
             self.choose_context(force=self.temporary_playback, immediate=True)
-        if state.current_profile == "SILENCE":
-            self.play_requested = True  # The timer follows the scene's silence until its preference changes.
-        else:
-            self.play(True)
+        if start_playback:
+            if state.current_profile == "SILENCE":
+                self.play_requested = True  # Follow the scene's silence until its preference changes.
+            else:
+                self.play(True)
         self.timer.start(decision.seconds)
         state.focus_remaining_s, state.oled_state.focus_progress = decision.seconds, 0
         self.cue("FOCUS_TIMER", "专注计时开始")
@@ -584,7 +595,8 @@ class StateMachine:
                     "VOCAL_ON": "开启人声", "VOCAL_OFF": "纯器乐"}[decision.dimension]
         return decision.reply_tts or intent.value
 
-    def apply_route(self, decision: RouteDecision, context: s.Activity, tracks: list[s.Track]) -> bool:
+    def apply_route(self, decision: RouteDecision, context: s.Activity, tracks: list[s.Track],
+                    *, start_playback: bool = True) -> bool:
         state, intent = self.state, decision.intent
         scene = decision.context_activity or context
         if intent == Intent.LONG_TERM_PREF:
@@ -602,7 +614,7 @@ class StateMachine:
             self.memory.override(scene, decision.light, decision.profile, clear_working=applies,
                                  custom_query=query, tracks=tracks)
             self.sync_memory()
-            play_custom = has_custom_tracks and applies and decision.light in ("ANY", state.light_level)
+            play_custom = start_playback and has_custom_tracks and applies and decision.light in ("ANY", state.light_level)
             if play_custom:
                 self.play_requested = True
             if applies and decision.profile == "SILENCE" and decision.light in ("ANY", state.light_level):
@@ -655,7 +667,7 @@ class StateMachine:
                 self.cue("IDLE_BREATH", decision.reply_tts)
                 return False
         elif intent == Intent.FOCUS_TIMER:
-            self.focus(decision)
+            self.focus(decision, start_playback=start_playback)
         elif intent == Intent.QUIET_DUCKING_MODE:
             self.memory.save(self.memory.state.model_copy(update={"study_quiet_ducking": decision.enabled}))
             self.sync_memory()
@@ -698,8 +710,10 @@ class StateMachine:
         return await self.route_utterance(text, context or self.state.activity, self.vision.capture())
 
     async def route_utterance(self, text: str, context: s.Activity, pairing: Accompaniment | None,
-                              revision: int | None = None) -> RouteDecision:
+                              revision: int | None = None, player_input_revision: int | None = None) -> RouteDecision:
         revision = self.prior_revision if revision is None else revision
+        if player_input_revision is None:
+            player_input_revision = self.player_input_revision
         async with self.route_lock:
             if self.router.remote_enabled:
                 self.cue("THINKING")
@@ -709,7 +723,13 @@ class StateMachine:
             tracks = await self.resolve_tracks(decision)
             if self.prior_revision != revision:
                 return decision
-            success = self.apply_route(decision, context, tracks)
+            player_current = player_input_revision == self.player_input_revision
+            changes_track = decision.intent in (Intent.ONE_SHOT_PLAY, Intent.HISTORY_RECALL, Intent.TUNE_DIMENSION)
+            moves_player = decision.intent == Intent.PLAYBACK_CONTROL and decision.action in ("RESUME", "PAUSE", "NEXT")
+            if not player_current and (changes_track or moves_player):
+                self.log("FAST_BRAIN", "已忽略较早的播放指令 · 播放器已收到新操作")
+                return decision
+            success = self.apply_route(decision, context, tracks, start_playback=player_current)
             if success and pairing:
                 learned = self.vision.learn(pairing, decision, text, tracks, self.command_summary(decision))
                 if learned:
@@ -748,6 +768,12 @@ class StateMachine:
             self.log("SLOW_BRAIN", "出厂先验已恢复 · 工作记忆与手势表已清空")
         elif isinstance(message, s.SpectrumFrame):
             self.state.oled_state.spectrum = data.spectrum
+        elif isinstance(message, s.SetPlaying):
+            self.player_input_revision += 1
+            if self.state.playing != data.playing or self.play_requested != data.playing:
+                self.play(data.playing)
+            self.snapshot(message.request_id)
+            return
         elif isinstance(message, s.PlayTrack):
             self.play_track(data)
         elif isinstance(message, s.TrackEvent):
@@ -761,6 +787,7 @@ class StateMachine:
             if data.event == "TRACK_FINISHED":
                 self.next(0.05)
             else:
+                self.player_input_revision += 1
                 self.skip(data.elapsed_s)
             self.log("FAST_BRAIN", f"播放器事件 · {data.event}")
         elif isinstance(message, s.UserUtterance):

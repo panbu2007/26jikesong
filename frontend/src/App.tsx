@@ -22,7 +22,7 @@ function LocalClock() {
 }
 
 export default function App() {
-  const { state, library, logs, online, send, engine, audioEnabled, rescan, notice, setNotice } = useConsole();
+  const { state, library, logs, online, send, engine, audioEnabled, localOutput, togglePlayback, rescan, notice, setNotice } = useConsole();
   const remaining = state?.focus_remaining_s;
   const timing = remaining != null && remaining > 0;
   const demo = state?.mode === "DEMO_MODE";
@@ -109,11 +109,11 @@ export default function App() {
                     <Layers2 />
                     工作记忆
                   </h2>
-                  <span className="micro mono">
+                  <span className={"micro mono status-pill" + (state.working_memory.active ? " is-active" : "")}>
                     {state.working_memory.active ? "ACTIVE" : "STANDBY"}
                   </span>
                 </header>
-                <div className="memory-row">
+                <div className={"memory-row" + (state.working_memory.active ? " is-active" : "")}>
                   <span className="memory-icon">
                     <Layers2 size={18} />
                   </span>
@@ -148,6 +148,8 @@ export default function App() {
                 library={library}
                 engine={engine}
                 audioEnabled={audioEnabled}
+                localOutput={localOutput}
+                togglePlayback={togglePlayback}
                 send={send}
                 online={online}
                 rescan={rescan}

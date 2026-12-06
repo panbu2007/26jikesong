@@ -74,6 +74,19 @@ def test_exact_one_shot_rescan_restore_and_expiration(rig, selection):
     assert state.playback_revision == revision + 1 and machine.memory.state.synapses == synapses
 
 
+def test_reselecting_the_current_one_shot_reuses_its_playback(rig):
+    machine, messages = rig
+    selection = {"profile": "rock_band", "track_url": REMOTE.url}
+    dispatch(machine, "PLAY_TRACK", **selection)
+    revision = machine.state.playback_revision
+    dispatch(machine, "PLAY_TRACK", **selection)
+    dispatch(machine, "SET_PLAYING", playing=False)
+    dispatch(machine, "PLAY_TRACK", **selection)
+    assert machine.state.playing and machine.state.playback_revision == revision
+    assert [m.payload.command for m in messages if isinstance(m, s.AudioCommand)] == [
+        "CROSSFADE_TO", "PAUSE_MUTE", "RESUME"]
+
+
 def test_expiration_resolves_long_term_pool_after_a_same_profile_queue(rig):
     machine, _ = rig
     dispatch(machine, "PLAY_TRACK", profile="rock_band", track_url=REMOTE.url)

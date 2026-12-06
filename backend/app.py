@@ -134,9 +134,10 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
     @app.post("/api/voice/transcribe")
     async def voice_input(file: UploadFile):
         machine = app.state.machine
-        if not machine.router.remote_enabled:
+        if not settings.asr_enabled():
             return {"status": "browser_fallback", "reason": "no_api_key", "text": "", "route": None}
         pairing, activity, revision = machine.vision.capture(), machine.state.activity, machine.prior_revision
+        player_revision = machine.player_input_revision
         try:
             text = await transcribe(settings, file, http_transport)
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, KeyError, IndexError):
@@ -144,7 +145,8 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
             return {"status": "browser_fallback", "reason": "asr_unavailable", "text": "", "route": None}
         if not text:
             return {"status": "no_speech", "reason": "empty_transcript", "text": "", "route": None}
-        return {"status": "ok", "text": text, "route": await machine.route_utterance(text, activity, pairing, revision)}
+        route = await machine.route_utterance(text, activity, pairing, revision, player_revision)
+        return {"status": "ok", "text": text, "route": route}
 
     @app.get("/api/voice/tts")
     async def voice_output(text: Annotated[str, Query(min_length=1, max_length=15, pattern=r"\S")]):
@@ -193,7 +195,8 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
                     continue
                 if isinstance(message, s.UserUtterance) and (machine.router.remote_enabled or app.state.netease.enabled):
                     app.state.utterances.put_nowait((message.payload.text.strip(), machine.state.activity,
-                                                     machine.vision.capture(), machine.prior_revision))
+                                                     machine.vision.capture(), machine.prior_revision,
+                                                     machine.player_input_revision))
                 else:
                     await machine.handle(message)
 

@@ -228,7 +228,7 @@ export interface AudioCommand {
   chime?: Chime | null;
 }
 export type ServerMessage =
-  | { type: "STATE_SNAPSHOT"; payload: Snapshot }
+  | { type: "STATE_SNAPSHOT"; payload: Snapshot; request_id?: string }
   | { type: "BRAIN_LOG"; payload: Log }
   | { type: "AUDIO_COMMAND"; payload: AudioCommand };
 export type ClientMessage =
@@ -238,12 +238,13 @@ export type ClientMessage =
   | { type: "RESET_PRIORS"; payload: Record<string, never> }
   | { type: "MOCK_INJECT"; payload: Mock }
   | { type: "SPECTRUM_FRAME"; payload: { spectrum: Spectrum } }
+  | { type: "SET_PLAYING"; payload: { playing: boolean }; request_id: string }
   | { type: "PLAY_TRACK"; payload: { profile: ProfileId; track_url?: string | null } }
   | {
       type: "TRACK_EVENT";
       payload: {
         event: "TRACK_SKIPPED_EARLY" | "TRACK_SKIPPED" | "TRACK_FINISHED";
-        elapsed_s: number;
+        elapsed_s?: number;
         playback_revision?: number;
       };
     }

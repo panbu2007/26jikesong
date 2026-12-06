@@ -7,7 +7,6 @@ import {
   Fingerprint,
   Gauge,
   Monitor,
-  Ruler,
   Sun,
   ScanFace,
 } from "lucide-react";
@@ -82,20 +81,22 @@ function CameraView({ state, online, send }: Props) {
           {state.camera_requested ? <CameraOff /> : <Camera />}
         </button>
       </header>
-      <div className="camera-grid">
+      <div className={"camera-grid" + (stream ? " is-live" : "")}>
         {stream ? (
           <img src="/api/camera/stream" alt="实时面部朝向与手部骨骼叠加画面" />
         ) : (
           <svg viewBox="0 0 240 148" aria-label="模拟手部骨架示意">
             <g className={"hand " + (state.gaze_active ? "gazing" : "")} transform="translate(14,0)">
-              <polygon points="114,128 92,83 110,77 127,76 142,85" fill="#bfe7a4" opacity=".055" />
+              <polygon points="114,128 92,83 110,77 127,76 142,85" fill="#147a50" opacity=".09" />
               {fingers.map((chain, i) => (
                 <polyline
                   key={i}
                   points={chain.map((n) => hand[n].join(",")).join(" ")}
                   fill="none"
-                  stroke="#a7cfa3"
-                  strokeWidth="1.5"
+                  stroke="#2f8560"
+                  strokeWidth="1.65"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                 />
               ))}
               {hand.map(([x, y], i) => (
@@ -103,8 +104,10 @@ function CameraView({ state, online, send }: Props) {
                   key={i}
                   cx={x}
                   cy={y}
-                  r={i % 4 === 0 ? 2.9 : 2.25}
-                  fill={i % 4 === 0 ? "#d0f29e" : "#75947e"}
+                  r={i % 4 === 0 ? 3.1 : 2.35}
+                  fill={i % 4 === 0 ? "#147a50" : "#5e9c80"}
+                  stroke="#ffffff"
+                  strokeWidth="0.9"
                 />
               ))}
             </g>
@@ -143,7 +146,8 @@ export default function Perception({ state, online, send }: Props) {
   const e = state.esp32;
   const face = state.oled_state.taffy;
   const lightLabel = e.light_level === "DARK" ? "暗光" : "明亮";
-  const tapLabel = e.tap_action === "double_tap" ? "双击" : e.tap_action === "single_tap" ? "单击" : "";
+  const tapLabel = e.tap_action === "double_tap" ? "双击" : e.tap_action === "single_tap" ? "单击" : "无";
+  const tapActive = e.tap_action !== "none";
   return (
     <div className="column">
       <CameraView state={state} online={online} send={send} />
@@ -173,16 +177,6 @@ export default function Perception({ state, online, send }: Props) {
           <span className="micro mono">{online ? (state.serial_connected ? "SERIAL" : "MOCK") : "等待遥测"}</span>
         </header>
         <div className="metrics">
-          <div>
-            <label>
-              <Ruler />
-              入座距离
-            </label>
-            <strong>
-              {e.dist_cm == null ? "—" : e.dist_cm.toFixed(1)}
-              <small>{e.dist_cm == null ? "未接入" : "cm"}</small>
-            </strong>
-          </div>
           <div title="原始 ADC 范围 0–4095，归一化光强范围 0–1000">
             <label>
               <Sun />
@@ -206,7 +200,7 @@ export default function Perception({ state, online, send }: Props) {
             {e.encoder_count != null && <span className="metric-detail">计数 {e.encoder_count}</span>}
           </div>
           {e.encoder_pressed != null && (
-            <div>
+            <div className={e.encoder_pressed ? "is-active" : undefined}>
               <label>
                 <CircleDot />
                 旋钮按键
@@ -214,15 +208,14 @@ export default function Perception({ state, online, send }: Props) {
               <strong className="status-val">{e.encoder_pressed ? "已按下" : "未按下"}</strong>
             </div>
           )}
-          <div>
+          <div className={tapActive ? "is-active" : undefined}>
             <label>
               <Fingerprint />
               金属触摸
             </label>
-            <strong className="status-val">
-              {e.touch_active == null ? (tapLabel || "待触发") : (e.touch_active ? "触碰中" : "未触碰")}
+            <strong className={"status-val" + (tapActive ? " lime" : "")}>
+              {tapLabel}
             </strong>
-            {e.touch_active != null && tapLabel && <span className="metric-detail">{tapLabel}</span>}
           </div>
         </div>
         <div className="telemetry-note">归一化光强低于 220 为暗光</div>

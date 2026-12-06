@@ -261,13 +261,20 @@ class SpectrumPayload(Contract):
 
 class TrackEventPayload(Contract):
     event: Literal["TRACK_SKIPPED_EARLY", "TRACK_SKIPPED", "TRACK_FINISHED"]
-    elapsed_s: float = Field(default=0, ge=0)
+    elapsed_s: float | None = Field(default=None, ge=0)
     playback_revision: int | None = Field(default=None, ge=0)
 
 
 class PlayTrackPayload(Contract):
     profile: ProfileId
     track_url: str | None = Field(default=None, max_length=512)
+
+
+class SetPlayingPayload(Contract):
+    playing: bool = Field(strict=True)
+
+
+RequestId = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 class UtterancePayload(Contract):
@@ -326,6 +333,12 @@ class PlayTrack(Contract):
     payload: PlayTrackPayload
 
 
+class SetPlaying(Contract):
+    type: Literal["SET_PLAYING"] = "SET_PLAYING"
+    payload: SetPlayingPayload
+    request_id: RequestId | None = None
+
+
 class UserUtterance(Contract):
     type: Literal["USER_UTTERANCE_TEXT"] = "USER_UTTERANCE_TEXT"
     payload: UtterancePayload
@@ -334,6 +347,7 @@ class UserUtterance(Contract):
 class SnapshotMessage(Contract):
     type: Literal["STATE_SNAPSHOT"] = "STATE_SNAPSHOT"
     payload: SystemStateSnapshot
+    request_id: RequestId | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AudioCommand(Contract):
@@ -346,7 +360,7 @@ class BrainLog(Contract):
     payload: BrainLogPayload
 
 
-ClientMessage = Annotated[MockInject | ModeSwitch | ResetPriors | SpectrumFrame | TrackEvent | PlayTrack |
+ClientMessage = Annotated[MockInject | ModeSwitch | ResetPriors | SpectrumFrame | TrackEvent | PlayTrack | SetPlaying |
                           UserUtterance | CameraControl | SceneCapture, Field(discriminator="type")]
 ServerMessage = Annotated[SnapshotMessage | AudioCommand | BrainLog, Field(discriminator="type")]
 client_adapter = TypeAdapter(ClientMessage)

@@ -143,6 +143,26 @@ def test_two_players_confirm_same_finished_track_once(client):
             assert state["playback_revision"] == revision + 1
 
 
+def test_player_acknowledges_rapid_controls_and_ignores_finish_after_pause(client):
+    with client.websocket_connect("/ws") as ws:
+        initial = until(ws)
+        states = [True, False, True, True, False]
+        for i, playing in enumerate(states):
+            ws.send_json({"type": "SET_PLAYING", "request_id": str(i), "payload": {"playing": playing}})
+        for i, expected in enumerate(states):
+            while True:
+                message = ws.receive_json()
+                if message.get("request_id") == str(i):
+                    assert message["type"] == "STATE_SNAPSHOT"
+                    assert message["payload"]["playing"] is expected
+                    assert message["payload"]["playback_revision"] == initial["playback_revision"]
+                    break
+        send(ws, "TRACK_EVENT", event="TRACK_FINISHED", playback_revision=initial["playback_revision"])
+        assert not until(ws)["playing"]
+        send(ws, "MOCK_INJECT", activity="GAMING")
+        assert not until(ws, predicate=lambda p: p["activity"] == "GAMING")["playing"]
+
+
 def test_candidate_dwell_and_disconnect(client, monkeypatch):
     from backend.perception import scene_gate
 

@@ -22,12 +22,14 @@ interface Props {
   library?: Library;
   engine: WebAudioEngine;
   audioEnabled: boolean;
+  localOutput: boolean;
+  togglePlayback: () => void;
   online: boolean;
   send: (message: ClientMessage) => boolean;
   rescan: () => Promise<void>;
   warn: (message: string) => void;
 }
-export default function Player({ state, library, engine, audioEnabled, online, send, rescan, warn }: Props) {
+export default function Player({ state, library, engine, audioEnabled, localOutput, togglePlayback, online, send, rescan, warn }: Props) {
   const [selected, setSelected] = useState<ProfileId>("piano_calm");
   const [audition, setAudition] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -59,9 +61,12 @@ export default function Player({ state, library, engine, audioEnabled, online, s
     // Global pointerdown/keydown can unlock the context before this same gesture's click.
     const needsUnlock = activationOnly.current || (state.playing && !engine.enabled);
     activationOnly.current = false;
-    void withAudio(() => {
-      if (!needsUnlock) utter(state.playing ? "暂停" : "播放");
-    });
+    if (!needsUnlock) {
+      engine.stopPreview();
+      setAudition(false);
+      togglePlayback();
+    }
+    if (!engine.enabled) void engine.unlock().catch(() => warn("本机音频输出未就绪，请重新点击播放"));
   };
   const stopIcon = state.playing && audioEnabled;
   const rememberActivation = () => { activationOnly.current = state.playing && !engine.enabled; };
@@ -109,7 +114,7 @@ export default function Player({ state, library, engine, audioEnabled, online, s
         </button>
       </header>
       <div className="deck">
-        <div className="album-icon">
+        <div className={"album-icon" + (stopIcon ? " is-playing" : "")}>
           <i />
           <i />
           <i />
@@ -126,13 +131,13 @@ export default function Player({ state, library, engine, audioEnabled, online, s
             {state.current_profile === "SILENCE" ? "静音" : sourceLabels[source]}
             {track?.preview && source !== "合成" ? " · 试听" : ""}
             <b>·</b>
-            {!state.playing ? "待播放" : !audioEnabled ? "点击激活音频" : engine.buffering ? "缓冲中" : "播放中"}
+            {!state.playing ? "已暂停" : !audioEnabled ? "点击激活音频" : !localOutput ? "其他标签页播放中" : engine.buffering ? "缓冲中" : "播放中"}
           </span>
         </div>
         <button
           className="play-button"
           disabled={!online || !library}
-          aria-label={stopIcon ? "暂停播放" : "播放声场"}
+          aria-label={stopIcon ? "暂停播放" : state.playing ? "激活本机音频" : "播放声场"}
           onPointerDown={rememberActivation}
           onKeyDown={e => { if (!e.repeat && (e.key === "Enter" || e.key === " ")) rememberActivation(); }}
           onClick={toggle}
@@ -144,17 +149,15 @@ export default function Player({ state, library, engine, audioEnabled, online, s
           aria-label="下一首"
           disabled={!online || !library}
           onClick={() => {
-            const elapsed_s = engine.elapsed();
-            if (state.playing && engine.enabled)
-              send({
-                type: "TRACK_EVENT",
-                payload: {
-                  event: elapsed_s < 15 ? "TRACK_SKIPPED_EARLY" : "TRACK_SKIPPED",
-                  elapsed_s,
-                  playback_revision: state.playback_revision,
-                },
-              });
-            else utter("下一首");
+            const elapsed_s = state.playing && localOutput ? engine.elapsed() : undefined;
+            send({
+              type: "TRACK_EVENT",
+              payload: {
+                event: elapsed_s !== undefined && elapsed_s < 15 ? "TRACK_SKIPPED_EARLY" : "TRACK_SKIPPED",
+                elapsed_s,
+                playback_revision: state.playback_revision,
+              },
+            });
           }}
         >
           <SkipForward />

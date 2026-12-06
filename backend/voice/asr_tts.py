@@ -103,6 +103,12 @@ def _audio_protocol(model: str) -> str:
     return "multipart"
 
 
+def _is_local_asr_model(model: str, settings: Settings) -> bool:
+    name = model.casefold()
+    return (name in {"local", "qwen3-asr-local"} or name.startswith("local:")
+            or (settings.local_asr_enabled() and name == settings.LOCAL_ASR_MODEL.strip().casefold()))
+
+
 def _chat_audio_content(protocol: str, mime: str, uri: str) -> list[dict]:
     prompt = {"type": "text", "text": ASR_PROMPT}
     if protocol == "input_audio":
@@ -133,17 +139,22 @@ async def transcribe(settings: Settings, file: UploadFile,
     models = settings.asr_model_chain()
     mime = audio_mime(file)
     uri = None
-    base = settings.LLM_API_BASE.rstrip("/")
-    headers = {"Authorization": "Bearer " + settings.LLM_API_KEY.get_secret_value()}
-    async with httpx.AsyncClient(headers=headers, transport=transport) as client:
-        for model in models:
-            protocol = _audio_protocol(model)
-            timeout = 6 if protocol == "multipart" and len(models) == 1 else 8
-            try:
+    key = settings.LLM_API_KEY.get_secret_value()
+    for model in models:
+        local = _is_local_asr_model(model, settings)
+        if (local and not settings.local_asr_enabled()) or (not local and not key.strip()):
+            continue
+        base = (settings.LOCAL_ASR_BASE.strip() if local else settings.LLM_API_BASE).rstrip("/")
+        protocol = "multipart" if local else _audio_protocol(model)
+        timeout = 6 if protocol == "multipart" and len(models) == 1 else 8
+        headers = {} if local else {"Authorization": "Bearer " + key}
+        try:
+            async with httpx.AsyncClient(headers=headers, transport=transport, trust_env=not local) as client:
                 async with asyncio.timeout(timeout):
                     if protocol == "multipart":
-                        response = await client.post(base + "/audio/transcriptions", timeout=timeout,
-                            data={"model": model, "language": "zh", "prompt": HOTWORDS},
+                        response = await client.post(base + "/audio/transcriptions",
+                            timeout=httpx.Timeout(timeout, connect=0.8) if local else timeout,
+                            data={"model": settings.LOCAL_ASR_MODEL if local else model, "language": "zh", "prompt": HOTWORDS},
                             files={"file": (file.filename or "speech.webm", io.BytesIO(audio), file.content_type or mime)})
                     else:
                         if uri is None:
@@ -152,7 +163,8 @@ async def transcribe(settings: Settings, file: UploadFile,
                         response = await client.post(base + "/chat/completions", timeout=timeout, json={
                             "model": model, "temperature": 0, "messages": [{"role": "user", "content": content}]})
                     return _transcript(response, protocol)
-            except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, IndexError, KeyError) as exc:
-                if model == models[-1] or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403)):
-                    raise
-    raise ValueError("未配置语音转写模型")
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, IndexError, KeyError) as exc:
+            cloud_auth_error = not local and isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403)
+            if model == models[-1] or cloud_auth_error:
+                raise
+    raise ValueError("没有可用的语音转写模型")
