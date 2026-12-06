@@ -1,5 +1,6 @@
 """Settings are resolved relative to the checkout, including when launched from elsewhere."""
 import os
+import sys
 from pathlib import Path
 from typing import get_args
 
@@ -28,13 +29,19 @@ class Settings(BaseModel):
     ASR_FALLBACK_MODELS: str = ""
     LOCAL_ASR_BASE: str = ""
     LOCAL_ASR_MODEL: str = "Qwen/Qwen3-ASR-0.6B"
+    LOCAL_ASR_TIMEOUT_S: float = Field(default=120, gt=0, allow_inf_nan=False)
     ESP32_SERIAL_PORT: str = "AUTO"
     ESP32_BAUDRATE: int = Field(default=115200, gt=0)
     OLED_DRIVER_MODE: DriverMode = "SPI_7PIN"
     CAMERA_INDEX: int = Field(default=0, ge=0)
+    MACOS_CAMERA_NAME: str = ""
     DEFAULT_TRANSITION_MODE: TransitionMode = TransitionMode.DEMO_MODE
     NETEASE_MUSIC_U: SecretStr = SecretStr("")
     netease_playlists: dict[ProfileId | AmbientId, int] = Field(default_factory=dict)
+
+    def camera_source(self) -> str | int:
+        name = self.MACOS_CAMERA_NAME.strip()
+        return name if sys.platform == "darwin" and name else self.CAMERA_INDEX
 
     def llm_model_chain(self) -> list[str]:
         return _model_chain(self.LLM_MODEL, self.LLM_FALLBACK_MODELS)

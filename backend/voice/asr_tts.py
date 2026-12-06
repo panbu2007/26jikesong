@@ -147,14 +147,19 @@ async def transcribe(settings: Settings, file: UploadFile,
             continue
         base = (settings.LOCAL_ASR_BASE.strip() if local else settings.LLM_API_BASE).rstrip("/")
         protocol = "multipart" if local else _audio_protocol(model)
-        timeout = 6 if protocol == "multipart" and len(models) == 1 else 8
+        if local:
+            budget = settings.LOCAL_ASR_TIMEOUT_S
+            timeout = httpx.Timeout(budget, connect=0.8, write=8, pool=8)
+        else:
+            budget = 6 if protocol == "multipart" and len(models) == 1 else 8
+            timeout = httpx.Timeout(budget)
         headers = {} if local else {"Authorization": "Bearer " + key}
         try:
-            async with httpx.AsyncClient(headers=headers, transport=transport, trust_env=not local) as client:
-                async with asyncio.timeout(timeout):
+            async with httpx.AsyncClient(headers=headers, transport=transport, trust_env=not local,
+                                         timeout=timeout) as client:
+                async with asyncio.timeout(budget):
                     if protocol == "multipart":
                         response = await client.post(base + "/audio/transcriptions",
-                            timeout=httpx.Timeout(timeout, connect=0.8) if local else timeout,
                             data={"model": settings.LOCAL_ASR_MODEL if local else model, "language": "zh",
                                   "prompt": HOTWORDS if local else CLOUD_HOTWORDS},
                             files={"file": (file.filename or "speech.webm", io.BytesIO(audio), file.content_type or mime)})
@@ -162,7 +167,7 @@ async def transcribe(settings: Settings, file: UploadFile,
                         if uri is None:
                             uri = f"data:{mime};base64,{base64.b64encode(audio).decode('ascii')}"
                         content = _chat_audio_content(protocol, mime, uri)
-                        response = await client.post(base + "/chat/completions", timeout=timeout, json={
+                        response = await client.post(base + "/chat/completions", json={
                             "model": model, "temperature": 0, "messages": [{"role": "user", "content": content}]})
                     return _transcript(response, protocol)
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, IndexError, KeyError) as exc:

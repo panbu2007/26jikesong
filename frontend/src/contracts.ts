@@ -163,6 +163,7 @@ export interface Snapshot {
   camera_active?: boolean;
   camera_available?: boolean;
   camera_status?: string;
+  camera_name?: string | null;
   yaw_ratio?: number | null;
   pitch_ratio?: number | null;
   hand_stability?: number;

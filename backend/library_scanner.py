@@ -1,11 +1,19 @@
+import re
 from pathlib import Path
 from unicodedata import normalize
 from urllib.parse import quote
 
 from .netease.catalog import prefer_full
-from .schemas import AudioLibrary, ProfileId, SoundTarget, SynapseEdge, Track
+from .schemas import AudioLibrary, ProfileId, SongMood, SoundTarget, SynapseEdge, Track
 
 EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac"}
+VERSION_SUFFIX = re.compile(r"(?:\s*[\(\[][^()\[\]]*[\)\]])+$")
+SAD_TITLE = re.compile(r"伤心|伤感|悲伤|难过|心碎|失恋|孤独|淚|眼泪|\b(sad|unhappy|heartbreak|heartbroken|lonely|melancholy)\b")
+HAPPY_TITLE = re.compile(r"开心|快樂|快乐|欢快|欢乐|幸福|喜悦|\b(happy|joy|joyful|cheerful)\b")
+
+
+def mood_key(title: str) -> str:
+    return normalize("NFKC", title).casefold().strip(" .")
 
 
 class LibraryScanner:
@@ -30,6 +38,8 @@ class LibraryScanner:
         if online_tracks is not None:
             self.online_tracks = online_tracks
         result = AudioLibrary.model_validate_json((self.root / "manifest.json").read_bytes())
+        self.song_moods = {mood_key(title): mood for title, mood in result.song_moods.items()}
+        self.default_moods = {profile.id: profile.default_mood for profile in result.profiles}
         for profile in result.profiles:
             profile.tracks = self._tracks(profile.id) + self.online_tracks.get(profile.id, [])
         local_ambient = self._tracks("ambient")
@@ -54,6 +64,20 @@ class LibraryScanner:
         if track:
             return track.title
         return next((p.name for p in self.library.profiles if p.id == profile), "静音守护")
+
+    def song_mood(self, profile: SoundTarget, track: Track | None) -> SongMood:
+        if track:
+            title = mood_key(track.title)
+            recording = VERSION_SUFFIX.sub("", title).strip()
+            song = recording.partition(" - ")[2] or recording
+            for key in (title, recording, song):
+                if key in self.song_moods:
+                    return self.song_moods[key]
+            if SAD_TITLE.search(song):
+                return "sad"
+            if HAPPY_TITLE.search(song):
+                return "happy"
+        return self.default_moods.get(profile, "happy")
 
     def matches(self, query: str | None, preferred: SoundTarget) -> list[tuple[ProfileId, Track]]:
         if not query:

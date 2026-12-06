@@ -35,6 +35,7 @@ Chime = Literal["confirm", "focus_done", "reject"]
 OledCue = Literal["IDLE_BREATH", "WAKE_GAZE", "THINKING", "TUNE_HAPPY", "AMBIENT_RAIN",
                   "SYNAPSE_WINK", "SHUSH_LOCK", "FOCUS_TIMER", "BOUNDARY_CONFUSED"]
 Mood = Literal["DEFAULT", "HAPPY", "TIRED", "CURIOUS", "FROZEN"]
+SongMood = Literal["happy", "sad"]
 Animation = Literal["none", "wink", "confused", "laugh", "salute", "ok", "wave", "shush", "thumbs_up"]
 TaffyExpression = Literal["none", "idle", "smile", "angry", "cry", "pout", "surprise", "love",
                           "dizzy", "wink", "shy", "ok", "salute", "shush", "standby"]
@@ -148,6 +149,7 @@ class AudioProfile(Contract):
     id: ProfileId
     name: str
     energy: Fraction
+    default_mood: SongMood = Field(default="happy", exclude=True)
     vocal: bool
     artist: str | None = None
     synth: SynthPreset
@@ -164,6 +166,7 @@ class AmbientLayer(Contract):
 
 
 class AudioLibrary(Contract):
+    song_moods: dict[str, SongMood] = Field(default_factory=dict, exclude=True)
     profiles: list[AudioProfile]
     ambient: list[AmbientLayer]
     ambient_tracks: list[Track] = Field(default_factory=list)
@@ -180,6 +183,7 @@ class SystemStateSnapshot(MemoryState):
     camera_active: bool = False
     camera_available: bool = False
     camera_status: str = "off"
+    camera_name: str | None = None
     yaw_ratio: float | None = None
     pitch_ratio: float | None = None
     hand_stability: Fraction = 0

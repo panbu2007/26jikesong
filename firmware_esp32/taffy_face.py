@@ -4,6 +4,9 @@ import time
 
 from taffy_catalog import EXPRESSIONS, FRAME_BYTES, FRAME_TIMES, HEIGHT, WIDTH
 
+# All expression artwork fits in source columns 32..103. Sample it into the left 64 pixels.
+PANEL_COLUMNS = bytes(32 + (2 * x + 1) * 72 // 128 for x in range(64))
+
 
 class TaffyFace:
     def __init__(self, path="taffy_frames.bin"):
@@ -11,6 +14,9 @@ class TaffyFace:
         self._fh = open(path, "rb")
         self._buf = bytearray(FRAME_BYTES)
         self._src = framebuf.FrameBuffer(self._buf, WIDTH, HEIGHT, framebuf.MONO_VLSB)
+        self._panel_buf = bytearray(64 * HEIGHT // 8)
+        self._panel = framebuf.FrameBuffer(self._panel_buf, 64, HEIGHT, framebuf.MONO_VLSB)
+        self._panel_index = -1
         self._index = -1
         self.name = None
         self.label = ""
@@ -71,7 +77,7 @@ class TaffyFace:
             self.frame = nxt
             self.interval = self._times[nxt]
 
-    def blit(self, fb, x=0, y=0):
+    def blit(self, fb, x=0, y=0, compact=False):
         self._advance()
         idx = self.start + self.frame
         if idx != self._index:
@@ -81,5 +87,11 @@ class TaffyFace:
                 self._index = -1
                 return False
             self._index = idx
-        fb.blit(self._src, x, y)
+        if compact and self._panel_index != idx:
+            for page in range(HEIGHT // 8):
+                src, dst = page * WIDTH, page * 64
+                for col, original in enumerate(PANEL_COLUMNS):
+                    self._panel_buf[dst + col] = self._buf[src + original]
+            self._panel_index = idx
+        fb.blit(self._panel if compact else self._src, x, y)
         return True

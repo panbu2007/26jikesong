@@ -17,7 +17,7 @@ from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from safetensors import SafetensorError, safe_open
 
 MODEL_ID = os.getenv("QWEN_ASR_MODEL", "Qwen/Qwen3-ASR-0.6B")
-MODEL_DIR = Path("/home/pb/.cache/huggingface/synapbox") / MODEL_ID
+MODEL_DIR = Path.home() / ".cache" / "huggingface" / "synapbox" / MODEL_ID
 SAMPLE_RATE = 16000
 GPU_LOCK = asyncio.Lock()
 LOG = logging.getLogger("uvicorn.error")
@@ -80,6 +80,8 @@ def load_model():
     if torch.cuda.is_available():
         device = "cuda:0"
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
+    elif torch.backends.mps.is_available():
+        device, dtype = "mps", torch.float16
     model = Qwen3ASRModel.from_pretrained(
         str(MODEL_DIR), dtype=dtype, device_map=device, max_inference_batch_size=4, max_new_tokens=128,
     )

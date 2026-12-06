@@ -139,7 +139,7 @@ def test_accompanying_gesture_displays_ok_and_learned_label(machine, clock, word
     assert oled.toast == "" and oled.taffy == machine.companion_face()
 
 
-@pytest.mark.parametrize(("elapsed", "face", "weight"), [(14.999, "pout", 0.53), (15, "standby", 0.65)])
+@pytest.mark.parametrize(("elapsed", "face", "weight"), [(14.999, "pout", 0.53), (15, "smile", 0.65)])
 def test_skip_feedback_highlights_only_a_penalized_edge(machine, clock, elapsed, face, weight):
     machine.play(True)
     clock[0] += elapsed
@@ -171,14 +171,35 @@ def test_companion_context_and_repeated_preview(machine, clock):
     assert oled.taffy == "cry"
     clock[0] += 1.5
     machine.tick()
-    assert oled.taffy == "standby"
+    assert oled.taffy == "smile"
     machine.inject(s.MockPayload(taffy_companion_mode=True))
     asyncio.run(machine.utterance("以后打游戏时放钢琴"))
     clock[0] += 3
     machine.tick()
     assert oled.taffy == "love"
     machine.inject(s.MockPayload(taffy_companion_mode=False))
-    assert oled.taffy == "standby"
+    assert oled.taffy == "smile"
+
+
+def test_song_selection_pause_resume_and_queue_keep_the_current_song_mood(machine, clock):
+    sad = s.Track(title="林俊杰 - 江南 (Live)", url="/audio/a.mp3")
+    happy = s.Track(title="OneRepublic - Counting Stars", url="/audio/b.mp3")
+    pop = next(p for p in machine.library.library.profiles if p.id == "upbeat_pop")
+    pop.tracks = [sad, happy]
+    for track, face in ((sad, "cry"), (happy, "smile"), (sad, "cry")):
+        machine.play_track(s.PlayTrackPayload(profile=pop.id, track_url=track.url))
+        oled = machine.oled_output()[1]
+        assert (oled.playing, oled.taffy, oled.title) == (True, face, track.title)
+        clock[0] += 4
+        machine.tick()
+        assert machine.current_snapshot().oled_state.taffy == face
+    machine.select(pop.id, happy, queue=True)
+    assert machine.oled_output()[1].taffy == "cry"
+    machine.play(False)
+    machine.play(True)
+    assert (machine.oled_output()[1].taffy, machine.oled_output()[1].title) == ("cry", sad.title)
+    machine.select(pop.id, happy)
+    assert (machine.oled_output()[1].taffy, machine.oled_output()[1].title) == ("smile", happy.title)
 
 
 def test_light_attention_without_ultrasound_preserves_gaze_and_switches_sound(machine, monkeypatch):
@@ -561,15 +582,14 @@ def test_oled_composer_defaults_to_standby_without_roboeyes(monkeypatch):
         standby_fb = SimFB(packed[standby_offset:standby_offset + 1024], 128, 64, 0)
         assert composer.state["taffy"] == "standby"
         assert len(presented) == 1
-        # Left column x=0..55 matches standby shifted left by 35px; gutter x=56..58 and right margin x=126..127 are clear.
+        # Standby keeps its native size. The right 64 pixels hold the status panel.
         for y in range(64):
             for x in range(56):
                 assert screen_fb.pixel(x, y) == standby_fb.pixel(x + 35, y)
-            for x in (56, 57, 58, 126, 127):
+            for x in (64, 65, 126, 127):
                 assert screen_fb.pixel(x, y) == 0
-        # Paused bars (❚❚) at x=60..61 and x=64..65, plus Chinese title glyphs in y=19..34.
-        assert screen_fb.pixel(60, 8) == 1 and screen_fb.pixel(62, 8) == 0 and screen_fb.pixel(64, 8) == 1
-        assert sum(screen_fb.pixel(x, y) for y in range(19, 35) for x in range(59, 126)) > 40
+        assert screen_fb.pixel(67, 8) == 1 and screen_fb.pixel(69, 8) == 0 and screen_fb.pixel(71, 8) == 1
+        assert sum(screen_fb.pixel(x, y) for y in range(19, 35) for x in range(66, 126)) > 40
 
         composer.update()
         assert len(presented) == 1  # Short static title and paused state do not re-present redundantly.
@@ -578,15 +598,27 @@ def test_oled_composer_defaults_to_standby_without_roboeyes(monkeypatch):
         composer.apply({"playing": True, "title": "邓紫棋 - 光年之外", "spectrum": [20, 60, 100, 50, 80, 40]})
         composer.update()
         assert len(presented) == 2
-        assert screen_fb.pixel(60, 5) == 1 and screen_fb.pixel(63, 8) == 1 and screen_fb.pixel(63, 5) == 0
-        assert screen_fb.pixel(59 + 2 * 12, 43) == 1  # 100% spectrum bar reaches y=43 (height 18).
+        assert screen_fb.pixel(67, 5) == 1 and screen_fb.pixel(70, 8) == 1 and screen_fb.pixel(70, 5) == 0
+        assert screen_fb.pixel(86, 43) == 1  # 100% spectrum bar reaches y=43 (height 18).
         before_scroll = bytes(screen_fb.buffer)
         now[0] += 1400
         composer.update()
         assert len(presented) == 3 and bytes(screen_fb.buffer) != before_scroll
 
-        # Event highlight switches to full-screen centered 128x64 Taffy frame, then returns to split standby.
-        composer.apply({"taffy": "smile", "taffy_elapsed_ms": 0})
+        # Expressions and animation frames can change without overwriting the song panel.
+        panel = np.frombuffer(presented[-1], np.uint8).reshape(8, 128)[:, 64:]
+        for name in ("cry", "smile"):
+            for index in (0, 1):
+                elapsed = sum(catalog.FRAME_TIMES[name][:index])
+                composer.apply({"taffy": name, "taffy_elapsed_ms": elapsed, "toast": "切歌"})
+                composer.update()
+                block = np.frombuffer(presented[-1], np.uint8).reshape(8, 128)
+                offset = (catalog.start_of(name) + index) * 1024
+                source = np.frombuffer(packed[offset:offset + 1024], np.uint8).reshape(8, 128)
+                columns = 32 + (np.arange(64) * 2 + 1) * 72 // 128
+                np.testing.assert_array_equal(block[:, :64], source[:, columns])
+                np.testing.assert_array_equal(block[:, 64:], panel)
+        composer.apply({"playing": False, "taffy": "smile", "taffy_elapsed_ms": 0})
         composer.update()
         smile_offset = catalog.start_of("smile") * catalog.FRAME_BYTES
         assert composer.state["taffy"] == "smile"
@@ -595,7 +627,7 @@ def test_oled_composer_defaults_to_standby_without_roboeyes(monkeypatch):
         composer.apply({"taffy": "none"})
         composer.update()
         assert composer.state["taffy"] == "standby"
-        assert screen_fb.pixel(59 + 2 * 12, 43) == 1
+        assert screen_fb.pixel(86, 43) == 1
     finally:
         if composer._taffy:
             composer._taffy._fh.close()

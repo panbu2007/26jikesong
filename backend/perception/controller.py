@@ -26,7 +26,9 @@ class Accompaniment:
 class VisionController:
     def __init__(self, machine: "StateMachine", settings: Settings, transport: httpx.AsyncBaseTransport | None):
         self.machine, self.state = machine, machine.state
-        self.camera = FastVision(settings.CAMERA_INDEX, self.frame, self.failed)
+        source = settings.camera_source()
+        self.camera = FastVision(source, self.frame, self.failed)
+        self.state.camera_name = source if isinstance(source, str) else None
         self.reflex = GestureReflex()
         self.remote = RemoteVision(settings, transport)
         self.motion = SceneMotion()

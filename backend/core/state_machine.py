@@ -104,8 +104,10 @@ class StateMachine:
 
     def companion_face(self) -> s.TaffyExpression:
         state = self.state
-        if not state.taffy_companion_mode or not state.playing:
+        if not state.playing:
             return "standby"
+        if not state.taffy_companion_mode:
+            return "cry" if self.library.song_mood(state.current_profile, state.current_track) == "sad" else "smile"
         if state.light_level == s.LightLevel.DARK:
             return "shy"
         if self.track_edge and any(e.origin == "explicit_override" and
@@ -296,7 +298,11 @@ class StateMachine:
             self.listened = self.elapsed()
             self.started_at = None
             state.oled_state.spectrum = [0] * 6
-        self.cue("TUNE_HAPPY" if state.playing else "SHUSH_LOCK")
+        if state.playing:
+            self.taffy_until = 0.0
+            self.cue("TUNE_HAPPY", taffy="smile" if state.taffy_companion_mode else "none")
+        else:
+            self.cue("SHUSH_LOCK")
         self.audio("RESUME" if state.playing else "PAUSE_MUTE",
                    profile=state.current_profile, track=state.current_track)
         self.remember_playback()
@@ -480,7 +486,8 @@ class StateMachine:
             resolved_track=track))
         self.sync_memory()
         self.play_requested = True
-        self.select(profile, track, taffy="smile")
+        self.taffy_until = 0.0
+        self.select(profile, track, taffy="smile" if self.state.taffy_companion_mode else "none")
 
     def play_track(self, data: s.PlayTrackPayload) -> None:
         if data.track_url is None:

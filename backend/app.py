@@ -92,7 +92,8 @@ def create_app(settings: Settings | None = None, *, library_dir: Path = ROOT / "
         netease.schedule_sync()
         if hardware:
             tasks.append(asyncio.create_task(bridge.run(
-                machine.on_serial, machine.disconnected, machine.oled_output)))
+                machine.on_serial, machine.disconnected, machine.oled_output,
+                on_warning=lambda message: machine.log("FAST_BRAIN", message))))
         try:
             yield
         finally:

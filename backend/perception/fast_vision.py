@@ -180,9 +180,48 @@ def open_camera(index: int):
     raise OSError("摄像头不可用")
 
 
+@contextmanager
+def camera_reader(source: int | str):
+    if isinstance(source, int):
+        camera = open_camera(source)
+        try:
+            yield camera.read
+        finally:
+            camera.release()
+        return
+
+    import av
+    # AVFoundation accepts the USB camera's name directly; :none disables audio capture.
+    try:
+        with av.open(f"{source}:none", format="avfoundation", timeout=(8, 4),
+                     options={"video_size": "640x480", "framerate": "30"}) as camera:
+            frames = camera.decode(video=0)
+
+            def read():
+                nonlocal frames
+                deadline = perf_counter() + 2
+                while True:
+                    try:
+                        frame = next(frames, None)
+                        break
+                    except BlockingIOError:
+                        # AVFoundation returns EAGAIN between frames, ending this PyAV iterator.
+                        if perf_counter() >= deadline:
+                            raise
+                        sleep(0.01)
+                        frames = camera.decode(video=0)
+                if frame is None:
+                    return False, None
+                return True, frame.to_ndarray(format="bgr24")
+
+            yield read
+    except av.FFmpegError as error:
+        raise OSError(f"无法从 {source} 读取画面（{error.strerror}）") from error
+
+
 class FastVision:
-    def __init__(self, camera_index: int, receive: Callable, failed: Callable):
-        self.camera_index, self.receive, self.failed = camera_index, receive, failed
+    def __init__(self, camera_source: int | str, receive: Callable, failed: Callable):
+        self.camera_source, self.receive, self.failed = camera_source, receive, failed
         self.condition = threading.Condition()
         self.thread: threading.Thread | None = None
         self.generation = 0
@@ -223,15 +262,14 @@ class FastVision:
 
     def _capture(self, generation: int):
         with ExitStack() as stack:
-            camera = open_camera(self.camera_index)
-            stack.callback(camera.release)
+            read = stack.enter_context(camera_reader(self.camera_source))
             if generation != self.generation or self.closing:
                 return
             detect = stack.enter_context(landmark_detector())
             gate, seq, last_preview = GazeGate(), 0, float("-inf")
             while generation == self.generation and not self.closing:
                 started = perf_counter()
-                ok, frame = camera.read()
+                ok, frame = read()
                 now = perf_counter()
                 if not ok or frame is None:
                     raise OSError("摄像头已断开")

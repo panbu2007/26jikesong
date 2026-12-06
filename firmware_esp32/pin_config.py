@@ -10,5 +10,5 @@ TOUCH_SIG = 4
 ENCODER_CLK, ENCODER_DT, ENCODER_SW = 5, 6, 7
 ULTRASONIC_PINS = None  # Optional (TRIG, ECHO) on unused GPIOs.
 PRESENCE_CM = 65
-DARK_LUX = 220
+DARK_LUX = 650  # Normalized 0–1000. This sensor reads about 460 covered and 880 indoors.
 DOUBLE_TAP_MS = 400

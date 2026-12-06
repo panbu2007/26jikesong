@@ -1,22 +1,22 @@
 import { useEffect, useRef } from "react";
 import type { Oled, TaffyExpression } from "../contracts";
 import { bitmapTitle, loadDisplayFont } from "./BitmapTitle";
-import { decodeTaffy, frameAt, loadTaffyFrames, taffyClips } from "./TaffyFrames";
+import { decodeTaffy, frameAt, loadTaffyFrames, taffyClips, type TaffyLayout } from "./TaffyFrames";
 
 const INK = "#d7f9d5",
   BLACK = "#0a110e",
-  STANDBY_OFFSET_X = -35,
-  PANEL_X = 59,
-  PANEL_W = 67;
+  PANEL_X = 66,
+  PANEL_W = 60;
 
 export function activeTaffy(face: TaffyExpression | undefined): Exclude<TaffyExpression, "none"> {
   return face && face !== "none" ? face : "standby";
 }
 
-function drawStandbyPanel(
+function drawPanel(
   ctx: CanvasRenderingContext2D,
   state: Oled,
   time: number,
+  text: string,
   strip: HTMLCanvasElement | undefined,
   labelAge: number,
 ) {
@@ -25,30 +25,30 @@ function drawStandbyPanel(
     ctx.fillStyle = color;
     ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
   };
-  rect(56, 0, 72, 64, BLACK);
+  rect(64, 0, 64, 64, BLACK);
 
   // 1) Top status icon + progress/volume bar (y = 5..11)
   if (state.focus_progress != null || state.oled_cue === "FOCUS_TIMER") {
-    rect(59, 5, 7, 1);
-    rect(59, 11, 7, 1);
-    rect(59, 6, 1, 5);
-    rect(65, 6, 1, 5);
-    rect(62, 6, 1, 3);
-    rect(62, 8, 3, 1);
+    rect(PANEL_X, 5, 7, 1);
+    rect(PANEL_X, 11, 7, 1);
+    rect(PANEL_X, 6, 1, 5);
+    rect(PANEL_X + 6, 6, 1, 5);
+    rect(PANEL_X + 3, 6, 1, 3);
+    rect(PANEL_X + 3, 8, 3, 1);
   } else if (state.playing) {
-    rect(60, 5, 1, 7);
-    rect(61, 6, 1, 5);
-    rect(62, 7, 1, 3);
-    rect(63, 8, 1, 1);
+    rect(PANEL_X + 1, 5, 1, 7);
+    rect(PANEL_X + 2, 6, 1, 5);
+    rect(PANEL_X + 3, 7, 1, 3);
+    rect(PANEL_X + 4, 8, 1, 1);
   } else {
-    rect(60, 5, 2, 7);
-    rect(64, 5, 2, 7);
+    rect(PANEL_X + 1, 5, 2, 7);
+    rect(PANEL_X + 5, 5, 2, 7);
   }
 
-  const barW = state.rain_overlay ? 49 : 57;
-  rect(69, 8, barW, 1);
+  const barW = state.rain_overlay ? 42 : 50;
+  rect(PANEL_X + 10, 8, barW, 1);
   const ratio = Math.max(0, Math.min(1, state.focus_progress ?? state.vol / 100));
-  rect(69, 7, Math.round(barW * ratio), 3);
+  rect(PANEL_X + 10, 7, Math.round(barW * ratio), 3);
 
   if (state.rain_overlay) {
     const step = Math.floor(time / 90);
@@ -57,8 +57,7 @@ function drawStandbyPanel(
     }
   }
 
-  // 2) Scrolling 16px Chinese song title / toast (y = 19..34, x = 59..125)
-  const text = (state.toast || state.title || "灵犀声场").slice(0, 96);
+  // Scrolling 16px song title, or a status message when paused.
   ctx.font = '12px "Microsoft YaHei", sans-serif';
   const width = strip?.width ?? Math.ceil(ctx.measureText(text).width);
   const travel = Math.max(0, width - PANEL_W);
@@ -88,10 +87,10 @@ function drawStandbyPanel(
     ctx.putImageData(buffer, PANEL_X, 19);
   }
 
-  // 3) 6-band real-time spectrum (y = 43..60, x = 59..125)
+  // Six spectrum bands below the title.
   state.spectrum.forEach((value, i) => {
     const h = 1 + Math.floor((value * 17) / 100);
-    rect(PANEL_X + i * 12, 61 - h, 7, h);
+    rect(PANEL_X + i * 10, 61 - h, 7, h);
   });
 }
 
@@ -122,7 +121,7 @@ export default function OledPreview({ state, revision }: { state: Oled; revision
       label = "",
       labelStarted = 0,
       lastFrame = -1,
-      lastOffset = 999,
+      lastLayout: TaffyLayout | undefined,
       lastDraw = -100,
       handle = 0,
       retry = 0,
@@ -146,34 +145,30 @@ export default function OledPreview({ state, revision }: { state: Oled; revision
       const face = activeTaffy(snapshot.taffy);
       const clip = taffyClips.get(face) ?? taffyClips.get("standby")!;
       const index = frames ? frameAt(clip, time - faceStarted.current) : -1;
-      if (face === "standby") {
-        const frameChanged = frames != null && (index !== lastFrame || lastOffset !== STANDBY_OFFSET_X);
-        if (frames && frameChanged) {
-          decodeTaffy(frames, index, image, STANDBY_OFFSET_X);
-          lastFrame = index;
-          lastOffset = STANDBY_OFFSET_X;
+      const layout = snapshot.playing ? "playing" : face === "standby" ? "standby" : "full";
+      const frameChanged = frames != null && (index !== lastFrame || lastLayout !== layout);
+      if (frames && frameChanged) {
+        decodeTaffy(frames, index, image, layout);
+        lastFrame = index;
+        lastLayout = layout;
+      }
+      if (frameChanged || (layout !== "full" && time - lastDraw >= 38)) {
+        if (frames) {
+          ctx.putImageData(image, 0, 0);
+        } else {
+          ctx.fillStyle = BLACK;
+          ctx.fillRect(0, 0, 128, 64);
         }
-        if (frameChanged || time - lastDraw >= 38) {
-          if (frames) {
-            ctx.putImageData(image, 0, 0);
-          } else {
-            ctx.fillStyle = BLACK;
-            ctx.fillRect(0, 0, 128, 64);
-          }
-          const text = (snapshot.toast || snapshot.title || "灵犀声场").slice(0, 96);
+        if (layout !== "full") {
+          const text = ((snapshot.playing ? snapshot.title : snapshot.toast) || snapshot.title || snapshot.toast || "灵犀声场").slice(0, 96);
           if (label !== text || (font && !strip)) {
             label = text;
             labelStarted = time;
             strip = font ? bitmapTitle(font, text) : undefined;
           }
-          drawStandbyPanel(ctx, snapshot, time, strip, time - labelStarted);
-          lastDraw = time;
+          drawPanel(ctx, snapshot, time, text, strip, time - labelStarted);
         }
-      } else if (frames && (index !== lastFrame || lastOffset !== 0)) {
-        decodeTaffy(frames, index, image, 0);
-        ctx.putImageData(image, 0, 0);
-        lastFrame = index;
-        lastOffset = 0;
+        lastDraw = time;
       }
       handle = requestAnimationFrame(render);
     };

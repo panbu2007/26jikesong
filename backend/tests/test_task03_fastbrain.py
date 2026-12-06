@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Event
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import schemas as s
+from backend import config, schemas as s
 from backend.app import create_app
 from backend.config import DATA_DIR, ROOT, Settings
 from backend.core import state_machine
@@ -83,6 +84,50 @@ def test_windows_releases_failed_dshow_before_default_backend(monkeypatch):
     camera = fast_vision.open_camera(2)
     camera.release()
     assert attempts == releases == [cv2.CAP_DSHOW, cv2.CAP_ANY]
+
+
+def test_missing_named_macos_camera_never_opens_an_index(monkeypatch):
+    name = "UGREEN Camera 2K"
+    settings = Settings(CAMERA_INDEX=1, MACOS_CAMERA_NAME=name)
+    monkeypatch.setattr(config, "sys", SimpleNamespace(platform="darwin"))
+    assert settings.camera_source() == name
+    attempts = []
+
+    def unplugged(device, *, format, **kwargs):
+        attempts.append((device, format))
+        raise OSError(5, "Device unavailable")
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=unplugged, FFmpegError=OSError))
+    monkeypatch.setattr(fast_vision, "open_camera", lambda *_: pytest.fail("opened a camera by index"))
+    with pytest.raises(OSError, match=name):
+        with fast_vision.camera_reader(settings.camera_source()):
+            pytest.fail("opened an absent USB camera")
+    assert attempts == [(f"{name}:none", "avfoundation")]
+    assert Settings(CAMERA_INDEX=3).camera_source() == 3
+    monkeypatch.setattr(config, "sys", SimpleNamespace(platform="win32"))
+    assert settings.camera_source() == 1
+
+
+def test_named_camera_waits_for_next_frame_on_the_same_device(monkeypatch):
+    image = np.zeros((2, 2, 3), np.uint8)
+    attempts = []
+
+    def decode(*, video):
+        attempts.append(video)
+        if len(attempts) == 1:
+            raise BlockingIOError(11, "Frame not ready")
+        yield SimpleNamespace(to_ndarray=lambda *, format: image)
+
+    @contextmanager
+    def opened(name, **kwargs):
+        assert name == "UGREEN Camera 2K:none"
+        yield SimpleNamespace(decode=decode)
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=opened, FFmpegError=OSError))
+    with fast_vision.camera_reader("UGREEN Camera 2K") as read:
+        ok, frame = read()
+        assert ok and frame is image
+    assert attempts == [0, 0]
 
 
 def test_66d_signature_scale_translation_and_degenerate_points():

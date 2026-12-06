@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import json
@@ -29,9 +30,9 @@ def voice_app(tmp_path):
     (library / "upbeat_pop" / "晴天.wav").write_bytes(audio)
     shutil.copyfile(ROOT / "audio_library" / "manifest.json", library / "manifest.json")
 
-    def client(provider, *, key="test-cloud-key", primary="local", fallbacks="", local_base=LOCAL):
+    def client(provider, *, key="test-cloud-key", primary="local", fallbacks="", local_base=LOCAL, **overrides):
         settings = Settings(LLM_API_KEY=key, LLM_API_BASE=CLOUD, LOCAL_ASR_BASE=local_base,
-                            ASR_MODEL=primary, ASR_FALLBACK_MODELS=fallbacks)
+                            ASR_MODEL=primary, ASR_FALLBACK_MODELS=fallbacks, **overrides)
         return TestClient(create_app(settings, hardware=False, library_dir=library,
                                      memory_path=tmp_path / "memory.json", http_transport=httpx.MockTransport(provider)))
 
@@ -51,7 +52,7 @@ def test_local_multipart_normalizes_and_plays_once(voice_app, primary):
         calls.append(request.url.host)
         if request.url.host == "local-asr.invalid":
             assert request.url.path == "/v1/audio/transcriptions"
-            assert request.extensions["timeout"] == {"connect": 0.8, "read": 6, "write": 6, "pool": 6}
+            assert request.extensions["timeout"] == {"connect": 0.8, "read": 120, "write": 8, "pool": 8}
             assert "authorization" not in request.headers
             assert request.headers["content-type"].startswith("multipart/form-data;")
             for key, value in {"model": MODEL, "language": "zh", "prompt": HOTWORDS}.items():
@@ -80,7 +81,7 @@ def test_local_failure_replays_audio_to_omni(voice_app, error):
     def provider(request):
         if request.url.host == "local-asr.invalid":
             calls.append("local")
-            assert request.extensions["timeout"]["connect"] == 0.8 and request.extensions["timeout"]["read"] == 8
+            assert request.extensions["timeout"]["connect"] == 0.8 and request.extensions["timeout"]["read"] == 120
             assert "authorization" not in request.headers
             raise error("local ASR unavailable", request=request)
         body = json.loads(request.content)
@@ -118,6 +119,25 @@ def test_local_only_without_cloud_key_uses_rules(voice_app, primary, fallbacks):
         assert client.get("/api/state").json()["esp32"]["vol"] == before["esp32"]["vol"] - 10
     assert result["status"] == "ok" and result["text"] == "把邓紫棋的泡沫声音调轻一点"
     assert result["route"]["action"] == "VOLUME_DOWN" and calls == [LOCAL + "audio/transcriptions"]
+
+
+def test_local_transcription_deadline_is_configurable_and_only_applies_locally(voice_app):
+    client_for, files = voice_app
+    hosts = []
+
+    async def provider(request):
+        hosts.append(request.url.host)
+        if request.url.host == "local-asr.invalid":
+            assert request.extensions["timeout"]["read"] == 0.05
+            await asyncio.sleep(1)
+            pytest.fail("the local deadline did not expire")
+        assert request.extensions["timeout"]["read"] == 8
+        return httpx.Response(200, json={"text": ""})
+
+    with client_for(provider, fallbacks="whisper-1", LOCAL_ASR_TIMEOUT_S=0.05) as client:
+        result = client.post("/api/voice/transcribe", files=files).json()
+    assert result["status"] == "no_speech"
+    assert hosts == ["local-asr.invalid", "cloud.invalid"]
 
 
 def test_unreachable_local_without_key_skips_cloud(voice_app):

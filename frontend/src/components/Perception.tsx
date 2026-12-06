@@ -60,7 +60,8 @@ const vlmStatus: Record<string, string> = {
 
 function CameraView({ state, online, send }: Props) {
   const stream = online && state.camera_active;
-  const cameraLabel = state.camera_requested ? "关闭后端摄像头" : "打开后端摄像头";
+  const cameraName = state.camera_name || "后端摄像头";
+  const cameraLabel = `${state.camera_requested ? "关闭" : "打开"}${cameraName}`;
   const stability = state.hand_stability ?? 0;
   const status = state.vlm_status ?? "no_key";
   return (
@@ -121,8 +122,8 @@ function CameraView({ state, online, send }: Props) {
         <span className="camera-corner c2" />
         <span className="camera-corner c3" />
         <span className="camera-corner c4" />
-        <span className="cam-label">{stream ? "实时画面" : state.camera_status === "unavailable"
-          ? "摄像头不可用 · 仿真中" : state.camera_status === "opening" ? "正在打开摄像头…" : "模拟视窗"}</span>
+        <span className="cam-label">{stream ? state.camera_name || "实时画面" : state.camera_status === "unavailable"
+          ? `${cameraName}不可用 · 仿真中` : state.camera_status === "opening" ? "正在打开摄像头…" : "模拟视窗"}</span>
       </div>
       <div className="vision-metrics">
         <label>手势定格稳定度 <progress max={1} value={stability} /> <b>{Math.round(stability * 100)}%</b></label>

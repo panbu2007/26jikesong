@@ -20,6 +20,7 @@ for (const row of catalog.matchAll(/\(\s*"([a-z_]+)",\s*"([^"]+)",\s*\(([\d,\s]+
   if (holds.some(ms => !Number.isSafeInteger(ms) || ms <= 0)) throw Error("塔菲帧时长无效");
   const name = taffyExpressions.find(expression => expression === row[1]);
   if (name) {
+    if (taffyClips.has(name)) throw Error(`塔菲表情名称重复：${name}`);
     taffyClips.set(name, {
       label: row[2], first: frameCount, holds, period: holds.reduce((sum, ms) => sum + ms, 0),
     });
@@ -52,13 +53,16 @@ export function frameAt(clip: Clip, elapsedMs: number) {
   return clip.first;
 }
 
-export function decodeTaffy(bytes: Uint8Array, frame: number, image: ImageData, offsetX = 0) {
+export type TaffyLayout = "full" | "standby" | "playing";
+
+export function decodeTaffy(bytes: Uint8Array, frame: number, image: ImageData, layout: TaffyLayout = "full") {
   const base = frame * FRAME_BYTES;
   for (let y = 0; y < HEIGHT; y++) {
     const page = base + (y >> 3) * WIDTH, bit = 1 << (y & 7);
     for (let x = 0; x < WIDTH; x++) {
-      const sx = x - offsetX;
-      const lit = sx >= 0 && sx < WIDTH && (bytes[page + sx] & bit) !== 0;
+      // Same source columns as the firmware's 64px playback portrait.
+      const sx = layout === "playing" ? 32 + Math.floor((2 * x + 1) * 72 / 128) : x + (layout === "standby" ? 35 : 0);
+      const lit = (layout !== "playing" || x < 64) && sx < WIDTH && (bytes[page + sx] & bit) !== 0;
       image.data.set(lit ? INK : BLACK, (y * WIDTH + x) * 4);
     }
   }

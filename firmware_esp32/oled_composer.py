@@ -1,4 +1,4 @@
-"""Taffy 128x64 pixel animation composer with split standby dashboard for the SSD1309 OLED."""
+"""Taffy animation and playback dashboard for the 128x64 SSD1309 OLED."""
 import sys
 import time
 
@@ -12,8 +12,13 @@ for _vendor in ("/vendor", "vendor"):
 from ssd1309 import Display
 
 STANDBY_OFFSET_X = -35
-PANEL_X = 59
-PANEL_W = 67
+PANEL_X = 66
+PANEL_W = 60
+
+
+def panel_label(state):
+    title, toast = state.get("title"), state.get("toast")
+    return ((title if state.get("playing") else toast) or title or toast or "灵犀声场")[:96]
 
 _CUE_FACES = {
     "IDLE_BREATH": "standby",
@@ -142,44 +147,44 @@ class OledComposer:
             s.get("vol", 70),
             s.get("focus_progress"),
             bool(s.get("rain_overlay")),
-            (s.get("toast") or s.get("title") or "灵犀声场")[:96],
+            panel_label(s),
             tuple(s.get("spectrum") or ()),
         )
 
-    def _draw_standby_panel(self, now):
+    def _draw_panel(self, now):
         fb, s = self.fb, self.state
-        fb.fill_rect(56, 0, 72, 64, 0)
+        fb.fill_rect(64, 0, 64, 64, 0)
 
         # 1) Top status icon + progress/volume bar (y = 5..11)
         progress = s.get("focus_progress")
         if progress is not None or s.get("oled_cue") == "FOCUS_TIMER":
-            fb.rect(59, 5, 7, 7, 1)
-            fb.vline(62, 6, 3, 1)
-            fb.hline(62, 8, 3, 1)
+            fb.rect(PANEL_X, 5, 7, 7, 1)
+            fb.vline(PANEL_X + 3, 6, 3, 1)
+            fb.hline(PANEL_X + 3, 8, 3, 1)
         elif s.get("playing"):
-            fb.vline(60, 5, 7, 1)
-            fb.vline(61, 6, 5, 1)
-            fb.vline(62, 7, 3, 1)
-            fb.pixel(63, 8, 1)
+            fb.vline(PANEL_X + 1, 5, 7, 1)
+            fb.vline(PANEL_X + 2, 6, 5, 1)
+            fb.vline(PANEL_X + 3, 7, 3, 1)
+            fb.pixel(PANEL_X + 4, 8, 1)
         else:
-            fb.fill_rect(60, 5, 2, 7, 1)
-            fb.fill_rect(64, 5, 2, 7, 1)
+            fb.fill_rect(PANEL_X + 1, 5, 2, 7, 1)
+            fb.fill_rect(PANEL_X + 5, 5, 2, 7, 1)
 
         rain = bool(s.get("rain_overlay"))
-        bar_w = 49 if rain else 57
-        fb.hline(69, 8, bar_w, 1)
+        bar_w = 42 if rain else 50
+        fb.hline(PANEL_X + 10, 8, bar_w, 1)
         ratio = progress if progress is not None else s.get("vol", 70) / 100
         ratio = max(0.0, min(1.0, ratio))
         fill_w = int(bar_w * ratio + 0.5)
         if fill_w > 0:
-            fb.fill_rect(69, 7, fill_w, 3, 1)
+            fb.fill_rect(PANEL_X + 10, 7, fill_w, 3, 1)
         if rain:
             step = now // 90
             for i in range(3):
                 fb.vline(120 + i * 2, 5 + (step + i * 2) % 6, 2, 1)
 
-        # 2) Scrolling 16px Chinese song title / toast (y = 19..34, x = 59..125)
-        text = (s.get("toast") or s.get("title") or "灵犀声场")[:96]
+        # Scrolling 16px song title, or a status message when paused.
+        text = panel_label(s)
         font = self._ensure_font()
         scrolling = False
         if font:
@@ -197,10 +202,10 @@ class OledComposer:
         elif hasattr(fb, "text"):
             fb.text(text[:8], PANEL_X, 23, 1)
 
-        # 3) 6-band real-time spectrum (y = 43..60, x = 59..125)
+        # Six spectrum bands below the title.
         for i, value in enumerate((s.get("spectrum") or [0] * 6)[:6]):
             h = 1 + int(value) * 17 // 100
-            fb.fill_rect(PANEL_X + i * 12, 61 - h, 7, h, 1)
+            fb.fill_rect(PANEL_X + i * 10, 61 - h, 7, h, 1)
         return scrolling
 
     def update(self):
@@ -210,9 +215,10 @@ class OledComposer:
             expr = "standby"
         now = time.ticks_ms()
 
-        if expr == "standby":
+        playing = bool(self.state.get("playing"))
+        if playing or expr == "standby":
             if face:
-                if face.name != "standby":
+                if face.name != expr and not face.set(expr):
                     face.set("standby")
                 face._advance()
                 next_idx = face.start + face.frame
@@ -221,14 +227,14 @@ class OledComposer:
             key = self._panel_key()
             animated = self._scrolling or bool(self.state.get("rain_overlay"))
             due = animated and time.ticks_diff(now, self._last_present) >= 40
-            if (self._presented_mode != "standby" or next_idx != self._presented_index
+            if (self._presented_mode != "panel" or next_idx != self._presented_index
                     or key != self._last_panel_key or due):
                 self.fb.fill(0)
                 if face:
-                    face.blit(self.fb, STANDBY_OFFSET_X, 0)
-                self._scrolling = self._draw_standby_panel(now)
+                    face.blit(self.fb, 0 if playing else STANDBY_OFFSET_X, 0, compact=playing)
+                self._scrolling = self._draw_panel(now)
                 self.display.present()
-                self._presented_mode = "standby"
+                self._presented_mode = "panel"
                 self._presented_index = face._index if face else -2
                 self._last_panel_key = key
                 self._last_present = now

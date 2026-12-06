@@ -111,9 +111,9 @@ export function TaffyControls({ state, inject, online }: ControlProps) {
       <fieldset className="taffy-controls" disabled={!online}>
         <div className="segment taffy-modes" role="group" aria-label="塔菲显示模式">
           <button aria-pressed={!state.taffy_companion_mode}
-            onClick={() => inject({ taffy_companion_mode: false })}>默认待机 · 2.4s</button>
+            onClick={() => inject({ taffy_companion_mode: false })}>随歌曲情绪</button>
           <button aria-pressed={state.taffy_companion_mode}
-            onClick={() => inject({ taffy_companion_mode: true })}>常驻陪伴</button>
+            onClick={() => inject({ taffy_companion_mode: true })}>情景陪伴</button>
         </div>
         <fieldset className="taffy-previews">
           <legend>表情预览</legend>

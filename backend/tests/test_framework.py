@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from backend.app import create_app
 from backend.config import DATA_DIR, ROOT, Settings
+from backend.hardware import serial_bridge
 from backend.hardware.serial_bridge import SerialBridge
 from backend.schemas import Esp32Telemetry, OledStatePayload, SystemStateSnapshot, client_adapter
 
@@ -248,6 +249,49 @@ def test_serial_sensor_values_and_controls(client):
         assert state["esp32"]["tap_action"] == "none"
 
 
+def test_serial_waits_for_boot_then_uses_heartbeat_timeout(monkeypatch):
+    now = 0.0
+    received, written = [], []
+    frame = Esp32Telemetry(event="HEARTBEAT", lux=700, light_level="BRIGHT", vol=70, tap_action="none")
+    line = frame.model_dump_json().encode() + b"\r\n"
+    chunks = {0.5: b"ESP-ROM:esp32s3\r\n", 2.5: line[:15], 3.0: line[15:],
+              4.0: line, 5.5: b"not telemetry\r\n"}
+
+    class Port:
+        in_waiting = 8192
+
+        def read(self, size):
+            nonlocal now
+            now += 0.5
+            return chunks.get(now, b"")
+
+        def write(self, data):
+            written.append(now)
+            return len(data)
+
+        def close(self):
+            pass
+
+    bridge = SerialBridge("COM-fixture", 115200)
+    monkeypatch.setattr(bridge, "_open", lambda name: Port())
+    monkeypatch.setattr(serial_bridge, "monotonic", lambda: now)
+
+    async def observe():
+        offline = asyncio.Event()
+        task = asyncio.create_task(bridge.run(lambda pkt, name: received.append((now, pkt)),
+                                               offline.set, lambda: (0, OledStatePayload())))
+        try:
+            await asyncio.wait_for(offline.wait(), 2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(observe())
+    assert received == [(3.0, frame), (4.0, frame)]
+    assert written and min(written) == 3.0
+    assert now == 6.5 and bridge.port is None
+
+
 def test_serial_json_lines_and_one_shot(monkeypatch):
     bridge = SerialBridge("COM-fixture", 115200)
     frame = Esp32Telemetry(event="INPUT_STATE", presence=None, dist_cm=None, lux=120,
@@ -291,3 +335,67 @@ def test_serial_json_lines_and_one_shot(monkeypatch):
     first, second = [OledStatePayload.model_validate_json(w) for w in writes[:2]]
     assert first == oled and second.title == oled.title
     assert second.one_shot_anim == "none" and second.save_prefs is None
+
+
+@pytest.mark.parametrize("first_write", ["timeout_after_queue", "short_write"])
+def test_oled_backpressure_preserves_heartbeats_and_recovers(monkeypatch, first_write):
+    now = 0.0
+    received, attempts, warnings = [], [], []
+    wire = bytearray()
+    frame = Esp32Telemetry(event="HEARTBEAT", lux=700, light_level="BRIGHT", vol=70, tap_action="none")
+    line = frame.model_dump_json().encode() + b"\n"
+    oled = OledStatePayload(one_shot_anim="wink", save_prefs={"study_vol": 65})
+
+    class Port:
+        in_waiting = len(line)
+
+        def read(self, size):
+            nonlocal now
+            now += 0.05
+            if len(attempts) == 4:
+                raise serial_bridge.serial.SerialException("device removed")
+            return line
+
+        def write(self, data):
+            attempts.append(now)
+            if len(attempts) == 1:
+                if first_write == "timeout_after_queue":
+                    wire.extend(data)
+                    raise serial_bridge.serial.SerialTimeoutException("Write timeout")
+                wire.extend(data[:-1])
+                return len(data) - 1
+            if len(attempts) == 2:
+                wire.extend(data[:8])
+                return 8
+            wire.extend(data)
+            return len(data)
+
+        def close(self):
+            pass
+
+    bridge = SerialBridge("COM-fixture", 115200)
+    monkeypatch.setattr(bridge, "_open", lambda name: Port())
+    monkeypatch.setattr(serial_bridge, "monotonic", lambda: now)
+
+    async def exchange():
+        offline = asyncio.Event()
+        task = asyncio.create_task(bridge.run(lambda data, _: received.append(now), offline.set,
+                                               lambda: (1, oled), on_warning=warnings.append))
+        try:
+            await asyncio.wait_for(offline.wait(), 2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exchange())
+    assert len(attempts) == 4 and any(attempts[0] < t < attempts[2] for t in received)
+    assert attempts[1] - attempts[0] >= serial_bridge.OLED_RETRY_INTERVAL
+    assert len(warnings) == 2 and "OLED 下发受阻" in warnings[0] and "device removed" in warnings[1]
+    delivered = []
+    for raw in wire.splitlines():
+        try:
+            delivered.append(OledStatePayload.model_validate_json(raw))
+        except ValidationError:
+            pass  # The board also drops interrupted or invalid JSON lines.
+    assert sum(state.one_shot_anim == "wink" for state in delivered) == 1
+    assert delivered[-2].save_prefs == oled.save_prefs and delivered[-1].save_prefs is None

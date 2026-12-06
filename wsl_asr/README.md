@@ -25,7 +25,7 @@ wsl.exe -d Ubuntu-22.04 -- bash wsl_asr/setup_wsl.sh
 
 PowerShell 启动脚本会将 `HF_ENDPOINT`、`QWEN_ASR_SOURCE`、`QWEN_ASR_MODEL`、`QWEN_ASR_HOST`、`QWEN_ASR_PORT` 传给 WSL。默认监听 `127.0.0.1:8001`。修改端口时，同步更新 Windows 后端的 `LOCAL_ASR_BASE`。
 
-## Windows 后端
+## 后端配置
 
 项目根目录的 `.env` 使用以下配置。后端重启时加载新值。
 
@@ -34,6 +34,9 @@ ASR_MODEL=local
 ASR_FALLBACK_MODELS=qwen3-omni-flash,whisper-1,gemini-2.5-flash
 LOCAL_ASR_BASE=http://127.0.0.1:8001/v1
 LOCAL_ASR_MODEL=Qwen/Qwen3-ASR-0.6B
+LOCAL_ASR_TIMEOUT_S=120
 ```
 
-SynapBox 会将录音和热词发送给本地服务。本地连接限时 0.8 秒，读取结果限时 6 秒（单模型）或 8 秒（带回退链）。发生错误时，后端按配置顺序尝试有凭据的云端候选。留空 `LLM_API_KEY` 可用本地转写和离线规则播控。静音会结束本次请求。
+SynapBox 会将录音和热词发送给本地服务。连接限时 0.8 秒，本地转写请求默认最多等待 120 秒，可用 `LOCAL_ASR_TIMEOUT_S` 调整。发生错误时，后端按配置顺序尝试有凭据的云端候选。留空 `LLM_API_KEY` 可用本地转写和离线规则播控。静音会结束本次请求。
+
+Apple 芯片的 Mac 通过 MPS 使用 GPU 转写，`/health` 会显示 `device=mps` 和 `dtype=torch.float16`。首次推理需要准备 GPU 运算，通常比后续请求慢。
