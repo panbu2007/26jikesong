@@ -4,9 +4,9 @@
 
 ## 常态待机
 
-![塔菲睁眼平视，肩膀带着头顶轻轻起伏，四倍像素预览](standby-4x.gif)
+![塔菲睁眼平视，头、脖子和肩膀一起随呼吸轻轻起伏，四倍像素预览](standby-4x.gif)
 
-塔菲站定，肩膀随吸气微微抬起，头部跟上，呼气时落回。头顶最高和最低只差 2 个像素，衣摆下沿固定。8 帧一轮，共 2.8 秒。板端演示中输入 `待机` 或 `standby` 可单独播放。[原尺寸 GIF](standby.gif) · [像素底稿](../art/taffy/keyposes/standby.png) · [可编辑像素帧](../art/taffy/frames/standby)
+塔菲站定，短脖子从下巴连到衣领。吸气时头、双肩和上胸一起微微抬起，呼气时一起落回。头顶最高和最低相差 2 个像素，衣摆下沿固定。8 帧一轮，共 2.8 秒。板端演示中输入 `待机` 或 `standby` 可单独播放。[原尺寸 GIF](standby.gif) · [像素底稿](../art/taffy/keyposes/standby.png) · [可编辑像素帧](../art/taffy/frames/standby)
 
 ## 三个手势
 

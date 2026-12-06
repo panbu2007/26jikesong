@@ -307,14 +307,13 @@ def breathing_frames():
             raise ValueError("standby.png must be a 128×64 one-bit drawing")
         pixels = np.array(source)
 
-    # Keep the face and collar rigid. Only the short gaps at the neck and hem flex.
-    chin, collar_top, collar_bottom, hem = 49, 53, 57, 60
-    anchors = (0, chin, collar_top, collar_bottom, hem, HEIGHT - 1)
+    # Move everything through the shoulder line together. Only the lower cape
+    # absorbs the displacement between the rising upper body and its fixed hem.
     rows = np.arange(HEIGHT)
-    # The shoulders rise just before the head and settle first on the exhale.
-    for head, shoulders in ((0, 0), (0, -1), (-1, -1), (-1, 0), (0, 0), (0, 1), (1, 1), (1, 0)):
-        moved = (head, chin + head, collar_top + shoulders, collar_bottom + shoulders, hem, HEIGHT - 1)
-        source_rows = np.rint(np.interp(rows, moved, anchors)).astype(int)
+    shoulders, hem = 58, HEIGHT - 1
+    weight = np.clip((hem - rows) / (hem - shoulders), 0, 1)
+    for offset in (0, -0.58, -1, -0.76, 0, 0.58, 1, 0.76):
+        source_rows = np.clip(rows - np.rint(offset * weight).astype(int), 0, HEIGHT - 1)
         yield Image.fromarray(pixels[source_rows])
 
 

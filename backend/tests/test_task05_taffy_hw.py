@@ -459,6 +459,25 @@ def test_board_phase_and_bytes_at_every_frame_boundary(monkeypatch):
         face._fh.close()
 
 
+def test_standby_keeps_the_neck_connected_as_the_upper_body_rises():
+    count = len(catalog.FRAME_TIMES["standby"])
+    with (ROOT / "firmware_esp32" / "taffy_frames.bin").open("rb") as source:
+        source.seek(catalog.start_of("standby") * catalog.FRAME_BYTES)
+        packed = source.read(count * catalog.FRAME_BYTES)
+    pages = np.frombuffer(packed, dtype=np.uint8).reshape(count, catalog.HEIGHT // 8, 1, catalog.WIDTH)
+    frames = np.unpackbits(pages, axis=2, bitorder="little").reshape(count, catalog.HEIGHT, catalog.WIDTH)
+    rest = frames[0]
+
+    # The narrowest part between jaw and collar must still read as a neck at 1×.
+    neck = rest[49:54, 61:70]
+    assert np.all((neck[:-1] & neck[1:]).sum(axis=1) >= 3)
+    crowns = frames.any(axis=2).argmax(axis=1)
+    assert crowns.max() - crowns.min() == 2
+    for frame, dy in zip(frames, crowns - crowns[0]):
+        np.testing.assert_array_equal(frame[4 + dy:58 + dy], rest[4:58])  # face, neck, shoulders and chest
+        np.testing.assert_array_equal(frame[61:], rest[61:])  # hem
+
+
 def test_oled_composer_defaults_to_standby_without_roboeyes(monkeypatch):
     class SimFB:
         def __init__(self, buf, w, h, mode):

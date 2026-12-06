@@ -120,6 +120,17 @@ ACTION: donk's iconic shush, performed by the girl from color reference 1. Secon
 
 ### 常态待机
 
-底稿取自平静表情睁眼平视的第 00 帧，保存为独立的 128×64 单色 PNG。吸气时肩膀先抬高 1 像素，头部随后抬起。呼气时头肩经过原位，落到原位下方 1 像素，再回到起点。下巴以上的每行像素整体移动，五官和护目镜的线条保持原样。衣摆下沿始终落在同一行。
+以平静表情睁眼平视的第 00 帧为底稿，参考四格原画里的小披肩，用内置 ImageGen 补画颈肩。转回 128×64 单色后，保留原来的脸和头发，沿下巴补出短脖子，把领口两侧的轮廓接到肩上。
 
-[像素底稿](standby.png) · [平静的四格原画](idle.png) · [原尺寸动画](../../../preview/standby.gif)
+吸气时，头、脖子、双肩和上胸一起上移 1 像素。呼气时经过原位，下移 1 像素后回正。形变只落在披肩下部，底边始终在同一行。一轮共 8 帧、2.8 秒。
+
+[像素底稿](standby.png) · [颈肩修补原图](reference/standby-neck.png) · [平静的四格原画](idle.png) · [原尺寸动画](../../../preview/standby.gif)
+
+<details>
+<summary>颈肩修补提示词</summary>
+
+```text
+Precise object edit for a 128×64 1-bit OLED game sprite. Image 1 is the edit target: a native pixel sprite enlarged 8×. Image 2 is the reference for the little cape, collar and brooch. Repair ONLY the missing neck and incomplete shoulders on image 1. Using the existing square pixel grid, draw a short white neck directly under the existing small chin. It should narrow under the jaw and flare naturally into two sloping shoulders. The neck must touch the white chin above and the inside edge of the collar below, with several continuous white pixels at the join. A short black shadow under one side of the jaw gives the neck shape; no uninterrupted black stripe that cuts off the head. Make the collar, small central clasp and shoulder silhouette legible at tiny resolution, including the shoulder on the viewer's right. Keep torso relaxed and the little near hand at the chest. Match the source square-pixel scale and pure black/white palette. Preserve the precise position, size and design of the entire head, open eyes, mouth, goggles, hair, blank margins and centered framing from Image 1. Use the same 2:1 wide canvas and existing bust crop. One neutral standing pose only, no writing, gray or embellishments.
+```
+
+</details>
