@@ -122,7 +122,7 @@ function CameraView({ state, online, send }: Props) {
           ? "摄像头不可用 · 仿真中" : state.camera_status === "opening" ? "正在打开摄像头…" : "模拟视窗"}</span>
       </div>
       <div className="vision-metrics">
-        <label>2 秒手势稳定度 <progress max={1} value={stability} /> <b>{Math.round(stability * 100)}%</b></label>
+        <label>手势定格稳定度 <progress max={1} value={stability} /> <b>{Math.round(stability * 100)}%</b></label>
         <div><span>反射匹配 {Math.round((state.reflex_match_score ?? 0) * 100)}%</span>
           <span role="status">{vlmStatus[status] ?? status}</span></div>
         <button disabled={!stream || status === "no_key" || status === "analyzing" || status === "cooldown"}

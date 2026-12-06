@@ -93,10 +93,16 @@ export interface Reflex {
   id: string;
   label: string;
   pose_vector: number[];
-  action: "PAUSE_MUTE" | "NEXT_TRACK";
+  action: "PAUSE_MUTE" | "NEXT_TRACK" | "REPLAY_COMMAND";
   requires_gaze: boolean;
   learned_from_utterance: string;
+  finger_shape?: number[] | null;
+  lip_distance_range?: [number, number] | null;
+  bound_decision?: Record<string, JsonValue>;
+  bound_tracks?: Track[];
+  command_summary?: string;
 }
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export interface Track {
   title: string;
   url: string;

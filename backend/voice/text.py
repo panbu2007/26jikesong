@@ -13,7 +13,11 @@ COMMAND_CHARS = str.maketrans({
     "詞": "词", "風": "风", "間": "间", "燈": "灯", "電": "电", "遊": "游", "戲": "戏",
     "搖": "摇", "滾": "滚", "隊": "队", "謠": "谣", "說": "说", "饒": "饶", "靈": "灵",
     "藍": "蓝", "趙": "赵", "陳": "陈", "愛": "爱", "龍": "龙", "讓": "让", "碼": "码", "來": "来",
+    "買": "买", "適": "适", "鬆": "松", "緩": "缓",
 })
+
+SONG_CLASSIFIER = re.compile(r"《[^》]*》|(?P<verb>播放|[换下来放点听])(?P<count>一?)[手首]|点播|播放")
+REQUEST_PREFIX = r"^(?P<prefix>(?:(?:麻烦|请|给我|帮我|我想|现在|临时|再))*)"
 
 
 def normalize_utterance(text: str) -> str:
@@ -22,5 +26,12 @@ def normalize_utterance(text: str) -> str:
     text = re.sub(r"(?<=[\u3400-\u9fff《》])\s+(?=[\u3400-\u9fff《》。、,.!?])", "", text)
     text = text.replace("关掉", "关闭")
     text = re.sub(r"邓子棋|凳子[骑起]", "邓紫棋", text)
-    text = re.sub(r"(放一?[首手]\s*)情天(?=$|[\s,.。!?！？]|听听|吧)", r"\1晴天", text)
-    return re.sub(r"放手(?=\s*(?:晴天|稻香|泡沫|光年|喜欢你|后会无期|歌|音乐|一首|《))", "放首", text)
+    # The first song selector introduces the title. Leave subsequent 手 characters in the name alone.
+    selector = SONG_CLASSIFIER.search(text)
+    if selector and selector["verb"] and selector[0].endswith("手"):
+        count = "一" if selector["verb"] in "换下" else selector["count"]
+        text = text[:selector.start()] + selector["verb"] + count + "首" + text[selector.end():]
+    text = re.sub(REQUEST_PREFIX + r"[买拿](?=一?首)", r"\g<prefix>来", text)
+    text = re.sub(REQUEST_PREFIX + r"[那哪](?=一?首(?:适合|好听|安静|温柔|轻快|放松|助眠|深夜|夜晚|晚上|提神|舒缓))",
+                  r"\g<prefix>来", text)
+    return re.sub(r"(放一?首\s*)情天(?=$|[\s,.。!?！？]|听听|吧)", r"\1晴天", text)

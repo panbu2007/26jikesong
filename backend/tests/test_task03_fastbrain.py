@@ -93,7 +93,7 @@ def test_66d_signature_scale_translation_and_degenerate_points():
     assert pose.vector.shape == (66,) and np.linalg.norm(pose.vector) == pytest.approx(1)
     assert cosine(pose.vector, transformed.vector) > 0.999
     assert np.allclose(pose.fingers, transformed.fingers)
-    assert pose.fingers[0] > 0.99 and max(pose.fingers[1:]) < 0.5
+    assert pose.fingers.shape == (5,) and pose.fingers[1] > 0.99 and max(pose.fingers[2:]) < 0.5
     assert hand_signature(hand, None) is None
     assert hand_signature(hand * 0, face) is None
     assert hand_signature(hand, face * 0) is None
@@ -105,7 +105,7 @@ def test_ring_requires_consecutive_stable_recent_frames():
     reflex = GestureReflex()
     for i in range(70):
         reflex.observe(a if i % 2 else b, gaze=True, now=i / 32, refs=[])
-    assert len(reflex.frames) == 60 and reflex.capture(69 / 32) is None
+    assert len(reflex.frames) == 70 and reflex.capture(69 / 32) is None
     for i in range(70, 79):
         reflex.observe(a, gaze=True, now=i / 32, refs=[], consecutive=i != 70)
     assert reflex.capture(78 / 32) is None
@@ -115,7 +115,8 @@ def test_ring_requires_consecutive_stable_recent_frames():
     reflex.observe(None, gaze=False, now=90 / 32, refs=[])
     held = reflex.capture(90 / 32)
     assert held is not None and cosine(held.vector, a.vector) > 0.999
-    assert reflex.capture(80 / 32 + 2.01) is None  # Only nine valid frames remain.
+    assert reflex.capture(80 / 32 + 4.5) is not None
+    assert reflex.capture(80 / 32 + 4.51) is None  # Only nine valid frames remain.
 
 
 def test_matching_checks_finger_shape_mouth_distance_identity_and_cooldown():

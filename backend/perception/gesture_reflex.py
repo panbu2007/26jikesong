@@ -9,9 +9,11 @@ from ..schemas import GestureReflexItem, ReflexAction
 from .scene_gate import jpeg_bytes
 
 HOLD_FRAMES = 10
-WINDOW_SECONDS = 2.0
-MAX_FRAME_GAP = 0.12
+WINDOW_SECONDS = 4.5
+MAX_FRAME_GAP = 0.35
 MATCH_THRESHOLD = 0.92
+NEAR_LIPS = 0.90
+Z_DAMPING = 0.25
 COOLDOWN = 2.5
 EPS = 1e-7
 
@@ -24,7 +26,7 @@ def cosine(left, right) -> float:
 
 def finger_extension(hand: np.ndarray) -> np.ndarray:
     # Straight fingers have chord / total phalanx length near one.
-    fingers = hand[5:21].reshape(4, 4, 3)
+    fingers = hand[1:21].reshape(5, 4, 3)  # thumb, index, middle, ring, little
     chords = np.linalg.norm(fingers[:, -1] - fingers[:, 0], axis=1)
     lengths = np.linalg.norm(np.diff(fingers, axis=1), axis=2).sum(axis=1)
     return chords / np.maximum(lengths, EPS)
@@ -34,21 +36,62 @@ def finger_extension(hand: np.ndarray) -> np.ndarray:
 class Pose:
     vector: np.ndarray
     fingers: np.ndarray
-    lip_offset: np.ndarray
+    lip_dist: float
+
+
+def pose_vector(rel: np.ndarray, lip_xy: np.ndarray, lip_dist: float) -> np.ndarray:
+    proximity = np.array([*lip_xy, 1.0]) * (0.55 / (1.0 + lip_dist))
+    vector = np.concatenate((rel.ravel(), proximity))
+    return vector / np.linalg.norm(vector)
 
 
 def hand_signature(hand: np.ndarray | None, face: np.ndarray | None) -> Pose | None:
-    if hand is None or face is None or hand.shape != (21, 3):
+    if (hand is None or hand.shape != (21, 3) or face is None
+            or face.ndim != 2 or len(face) <= 263 or face.shape[1] < 2):
         return None
     palm = np.linalg.norm(hand[0] - hand[9])
-    eyes = np.linalg.norm(face[33] - face[263])
-    if min(palm, eyes) < EPS:
+    eyes = np.linalg.norm(face[33, :2] - face[263, :2])
+    if min(palm, eyes) < EPS or not np.isfinite([palm, eyes]).all():
         return None
-    offset = (hand[8] - (face[13] + face[14]) * 0.5) / eyes
-    vector = np.concatenate((((hand - hand[0]) / palm).ravel(), offset))
-    if not np.isfinite(vector).all():
+    rel = (hand - hand[0]) / palm
+    rel[:, 2] *= Z_DAMPING
+    lips_xy = (face[13, :2] + face[14, :2]) * 0.5
+    lip_xy = (hand[8, :2] - lips_xy) / eyes
+    if not np.isfinite(rel).all() or not np.isfinite(lip_xy).all():
         return None
-    return Pose(vector / np.linalg.norm(vector), finger_extension(hand), offset)
+    lip_dist = float(np.linalg.norm(lip_xy))
+    vector = pose_vector(rel, lip_xy, lip_dist)
+    # Independent depth errors at adjacent knuckles change a folded finger's short
+    # chord much more than the whole palm. Damp those local lengths once more.
+    rel[:, 2] *= Z_DAMPING
+    return Pose(vector, finger_extension(rel), lip_dist)
+
+
+def template_vector(item: GestureReflexItem) -> np.ndarray:
+    vector = np.asarray(item.pose_vector)
+    if item.finger_shape is not None and len(item.finger_shape) == 5:
+        return vector
+    # Legacy unit vectors contain an unbounded xyz offset. Recover their original
+    # scale from the unit-length palm, then compare in the current feature space.
+    hand = vector[:63].reshape(21, 3)
+    palm = np.linalg.norm(hand[9] - hand[0])
+    if palm < EPS:
+        return vector
+    rel = (hand - hand[0]) / palm
+    rel[:, 2] *= Z_DAMPING
+    lip_xy = vector[63:65] / palm
+    return pose_vector(rel, lip_xy, float(np.linalg.norm(lip_xy)))
+
+
+def finger_difference(fingers: np.ndarray, item: GestureReflexItem) -> float:
+    shape = item.finger_shape
+    if shape is None:
+        shape = finger_extension(np.asarray(item.pose_vector[:63]).reshape(21, 3))[1:]
+    if len(shape) == 4:
+        fingers = fingers[-4:]
+    if len(shape) != len(fingers):
+        return float("inf")
+    return float(np.max(np.abs(fingers - shape)))
 
 
 @dataclass(frozen=True)
@@ -57,16 +100,18 @@ class HeldGesture:
     fingers: np.ndarray
     distances: tuple[float, float]
     crop: bytes | None
+    run: int = 0
 
     def same_pose(self, item: GestureReflexItem) -> bool:
-        if len(item.pose_vector) != 66 or item.finger_shape is None or item.lip_distance_range is None:
+        if len(item.pose_vector) != 66 or item.lip_distance_range is None:
             return False
-        return (cosine(self.vector, item.pose_vector) > 0.985
-                and np.max(np.abs(self.fingers - item.finger_shape)) < 0.12
-                and abs(self.distances[0] - item.lip_distance_range[0]) < 0.18)
+        return ((self.distances[1] < NEAR_LIPS) == (item.lip_distance_range[1] < NEAR_LIPS)
+                and finger_difference(self.fingers, item) < 0.16
+                and cosine(self.vector, template_vector(item)) > MATCH_THRESHOLD)
 
     def bind(self, action: ReflexAction, text: str) -> GestureReflexItem:
-        shush = self.distances[1] < 0.65 and self.fingers[0] > 0.80 and np.mean(self.fingers[1:]) < 0.82
+        index, *others = self.fingers[-4:]
+        shush = self.distances[1] < 0.65 and index > 0.80 and np.mean(others) < 0.82
         return GestureReflexItem(id=uuid4().hex, label="食指贴唇·嘘" if shush else "定格手势控制",
                                  pose_vector=self.vector.tolist(), finger_shape=tuple(self.fingers),
                                  lip_distance_range=self.distances, action=action, learned_from_utterance=text)
@@ -80,23 +125,22 @@ class Observation:
 
 
 def compatible(pose: Pose, item: GestureReflexItem) -> bool:
-    # Older real templates can recover finger extension from their first 63 coordinates.
-    shape = item.finger_shape
-    if shape is None:
-        shape = finger_extension(np.asarray(item.pose_vector[:63]).reshape(21, 3))
-    if np.max(np.abs(pose.fingers - shape)) > 0.16:
+    if len(item.pose_vector) != 66:
         return False
+    difference = finger_difference(pose.fingers, item)
     if item.lip_distance_range is None:
-        return True
+        return difference <= 0.17
     low, high = item.lip_distance_range
-    return low - 0.20 <= np.linalg.norm(pose.lip_offset) <= high + 0.20
+    if high < NEAR_LIPS:
+        return difference <= 0.17 and low - 0.25 <= pose.lip_dist <= high + 0.30
+    return difference <= 0.22 and pose.lip_dist >= 0.65
 
 
 class GestureReflex:
     MOCK_ID = "mock_shush"
 
     def __init__(self):
-        self.frames: deque[Observation] = deque(maxlen=60)
+        self.frames: deque[Observation] = deque()  # Evict by capture time, independent of frame rate.
         self.last_fire = float("-inf")
         self.clear()
 
@@ -104,6 +148,7 @@ class GestureReflex:
         self.frames.clear()
         self.anchor: Pose | None = None
         self.run = self.held = self.hits = 0
+        self.last_bound_run = -1
         self.winner: str | None = None
         self.score = 0.0
         self.crop: np.ndarray | None = None
@@ -124,9 +169,9 @@ class GestureReflex:
             self.crop = None
         anchor = self.anchor
         stable = (consecutive and pose is not None and anchor is not None
-                  and np.mean((pose.vector - anchor.vector) ** 2) < 0.00022
-                  and np.max(np.abs(pose.fingers - anchor.fingers)) < 0.12
-                  and np.linalg.norm(pose.lip_offset - anchor.lip_offset) < 0.22)
+                  and cosine(pose.vector, anchor.vector) > 0.965
+                  and np.max(np.abs(pose.fingers - anchor.fingers)) < 0.18
+                  and abs(pose.lip_dist - anchor.lip_dist) < (0.35 if anchor.lip_dist < NEAR_LIPS else 1.1))
         if not stable:
             self.run += 1
             self.held = 0
@@ -138,17 +183,17 @@ class GestureReflex:
 
         self.score = 0.0
         winner = None
-        if pose is not None and now - self.last_fire >= COOLDOWN:
+        if pose is not None:
             for item in refs:
                 if len(item.pose_vector) != 66:
                     continue
-                score = cosine(pose.vector, item.pose_vector)
+                score = cosine(pose.vector, template_vector(item))
                 if score > self.score and compatible(pose, item):
                     self.score, winner = score, item
-        if winner is None or self.score <= MATCH_THRESHOLD:
+        if winner is None or self.score <= MATCH_THRESHOLD or now - self.last_fire < COOLDOWN:
             self.winner, self.hits = None, 0
             return None
-        self.hits = self.hits + 1 if consecutive and self.winner == winner.id else 1
+        self.hits = self.hits + 1 if stable and self.winner == winner.id else 1
         self.winner = winner.id
         if self.hits < HOLD_FRAMES:
             return None
@@ -159,8 +204,12 @@ class GestureReflex:
         # A command can arrive just after the hand drops. Find the most recent complete hold.
         poses: list[Pose] = []
         run = end = None
+        live_run = self.run if self.frames and now - self.frames[-1].time <= MAX_FRAME_GAP else None
         for sample in reversed(self.frames):
             if now - sample.time > WINDOW_SECONDS:
+                break
+            # A released hold that already taught a command must not bind the next utterance.
+            if sample.run <= self.last_bound_run and sample.run != live_run:
                 break
             if sample.run != run:
                 if len(poses) >= HOLD_FRAMES:
@@ -172,10 +221,10 @@ class GestureReflex:
         if len(poses) < HOLD_FRAMES:
             return None
         mean = np.mean([p.vector for p in poses], axis=0)
-        distances = [float(np.linalg.norm(p.lip_offset)) for p in poses]
+        distances = [p.lip_dist for p in poses]
         crop = jpeg_bytes(self.crop) if end == self.crop_time and self.crop is not None else None
         return HeldGesture(mean / np.linalg.norm(mean), np.mean([p.fingers for p in poses], axis=0),
-                           (min(distances), max(distances)), crop)
+                           (min(distances), max(distances)), crop, run)
 
     @classmethod
     def record_mock(cls) -> GestureReflexItem:

@@ -136,7 +136,11 @@ export default function App() {
                     <Hand size={14} />
                     已习得手势
                   </span>
-                  <b>{state.reflexes.map((r) => r.label).join("、") || "暂无记录"}</b>
+                  <b>
+                    {state.reflexes.map(({ label, command_summary }) =>
+                      command_summary ? `${label}（${command_summary}）` : label
+                    ).join("、") || "暂无记录"}
+                  </b>
                 </div>
               </section>
               <Player

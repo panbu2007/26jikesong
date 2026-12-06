@@ -5,6 +5,7 @@ from itertools import chain
 from time import monotonic
 
 import httpx
+from pydantic import ValidationError
 
 from .. import schemas as s
 from ..brain.llm_router import Intent, LlmRouter, RouteDecision, exact_profile
@@ -527,17 +528,75 @@ class StateMachine:
                             profile, match = edge.to, item
         return profile, match
 
-    def apply_route(self, decision: RouteDecision, context: s.Activity, tracks: list[s.Track]) -> None:
+    async def resolve_tracks(self, decision: RouteDecision) -> list[s.Track]:
+        query = decision.custom_query if decision.intent == Intent.LONG_TERM_PREF else None
+        local = None
+        if decision.intent == Intent.ONE_SHOT_PLAY and decision.track:
+            query = decision.track
+            profile, local = self.match_request(query, decision.profile or self.state.current_profile)
+            if local:
+                decision.profile = profile
+                if not local.preview:
+                    return [local]
+        if not query:
+            return []
+        tracks = []
+        if self.netease and self.netease.enabled:
+            try:
+                if self.netease.status()["syncing"]:
+                    await self.netease.connect()
+                tracks = await self.netease.search(query, 5 if decision.intent == Intent.LONG_TERM_PREF else 1)
+            except Unavailable:
+                self.log("SLOW_BRAIN", "网易云检索暂不可用 · 使用已载入曲库")
+        if local and (not tracks or tracks[0].preview):
+            return [local]
+        if not tracks and decision.intent == Intent.LONG_TERM_PREF:
+            cached = next((e for e in self.memory.state.synapses if e.custom_query == query and e.custom_tracks), None)
+            if cached:
+                return self.library.custom_pool(cached)
+            return [track for _, track in self.library.matches(query, decision.profile)]
+        return tracks
+
+    def command_summary(self, decision: RouteDecision) -> str:
+        intent = decision.intent
+        if intent == Intent.ONE_SHOT_PLAY:
+            target = decision.track or (self.library.title(decision.profile, None) if decision.profile else None)
+            summary = f"临时点播 · {target}" if target else "临时点播"
+            return f"{summary}（{decision.track_count} 首）" if decision.track_count > 1 else summary
+        if intent == Intent.LONG_TERM_PREF:
+            profile = self.library.title(decision.profile, None)
+            return f"{profile} · {decision.custom_query}" if decision.custom_query else f"偏好 · {profile}"
+        if intent == Intent.FOCUS_TIMER:
+            return f"专注 {decision.seconds}s" if decision.action == "START" else "取消专注计时"
+        if intent == Intent.AMBIENT_CONTROL:
+            if not decision.enabled:
+                return "关闭环境音"
+            return "叠加雨声" if decision.ambient_layer == "rain" else "叠加壁炉声"
+        if intent == Intent.QUIET_DUCKING_MODE:
+            return "开启交谈闪避" if decision.enabled else "关闭交谈闪避"
+        if intent == Intent.HISTORY_RECALL:
+            return "回播历史曲目"
+        if intent == Intent.PLAYBACK_CONTROL:
+            return {"PAUSE": "暂停", "NEXT": "下一首", "RESUME": "继续播放",
+                    "VOLUME_UP": "调高音量", "VOLUME_DOWN": "调低音量"}[decision.action]
+        if intent == Intent.TUNE_DIMENSION:
+            return {"ENERGY_UP": "提高能量", "ENERGY_DOWN": "降低能量",
+                    "VOCAL_ON": "开启人声", "VOCAL_OFF": "纯器乐"}[decision.dimension]
+        return decision.reply_tts or intent.value
+
+    def apply_route(self, decision: RouteDecision, context: s.Activity, tracks: list[s.Track]) -> bool:
         state, intent = self.state, decision.intent
         scene = decision.context_activity or context
         if intent == Intent.LONG_TERM_PREF:
             query = decision.custom_query
             has_custom_tracks = bool(query and (tracks or self.library.matches(query, decision.profile)))
-            # A known artist can use the genre preset offline and regain its own pool on the next sync.
-            if query and not has_custom_tracks and exact_profile(query) != decision.profile:
+            if query and not has_custom_tracks:
                 decision.reply_tts = "暂未找到可播曲目"
-                self.cue("IDLE_BREATH", decision.reply_tts)
-                return
+                # Keep the existing offline genre preference for known artists. There is
+                # no playable artist pool to bind until a later search actually finds one.
+                if exact_profile(query) != decision.profile or (self.netease and self.netease.enabled):
+                    self.cue("IDLE_BREATH", decision.reply_tts)
+                    return False
             applies = scene == state.activity
             was_temporary = state.working_memory.active
             self.memory.override(scene, decision.light, decision.profile, clear_working=applies,
@@ -556,17 +615,20 @@ class StateMachine:
             else:
                 self.cue("SYNAPSE_WINK", decision.reply_tts, taffy="love")
             self.log("SLOW_BRAIN", f"长期偏好 · {scene} × {decision.light} → {decision.custom_query or decision.profile}")
+            return not query or has_custom_tracks
         elif intent == Intent.ONE_SHOT_PLAY:
             preferred = decision.profile or state.current_profile
             if preferred == "SILENCE":
                 preferred = "upbeat_pop"
-            profile, match = self.match_request(decision.track, preferred)
-            if tracks and (not match or (match.preview and not tracks[0].preview)):
-                match = tracks[0]
+            match = tracks[0] if tracks else None
+            if decision.track and not match:
+                preferred, match = self.match_request(decision.track, preferred)
+            if decision.track:
+                decision.profile = preferred
             reason = "临时点播" + (f" · {decision.track}" if decision.track else "")
             if decision.track and match is None:
                 reason += "（曲库未收录，播放相近声场）"
-            self.one_shot(profile, match or self.library.next_track(profile), reason, decision.track_count)
+            self.one_shot(preferred, match or self.library.next_track(preferred), reason, decision.track_count)
         elif intent == Intent.TUNE_DIMENSION:
             target = self.library.tune(state.current_profile, decision.dimension)
             if target != state.current_profile or not state.playing:
@@ -591,6 +653,7 @@ class StateMachine:
             else:
                 decision.reply_tts = "还没有那段播放记录"
                 self.cue("IDLE_BREATH", decision.reply_tts)
+                return False
         elif intent == Intent.FOCUS_TIMER:
             self.focus(decision)
         elif intent == Intent.QUIET_DUCKING_MODE:
@@ -611,6 +674,25 @@ class StateMachine:
                 self.play(decision.action == "RESUME")
         else:
             self.cue("BOUNDARY_CONFUSED", "专注桌面声场陪伴")
+            return False
+        return True
+
+    def trigger_reflex(self, hit: s.GestureReflexItem) -> None:
+        if hit.bound_decision is not None:
+            try:
+                decision = RouteDecision.model_validate(hit.bound_decision)
+            except ValidationError:
+                self.log("FAST_BRAIN", f"手势绑定无效 · {hit.label}")
+                return
+            self.apply_route(decision, self.state.activity, list(hit.bound_tracks))
+        elif hit.action == "PAUSE_MUTE":
+            self.play(False)
+        elif hit.action == "NEXT_TRACK":
+            self.skip()
+        else:
+            self.log("FAST_BRAIN", f"手势缺少绑定指令 · {hit.label}")
+            return
+        self.log("FAST_BRAIN", f"无声手势 · {hit.label} → {hit.command_summary or hit.action}")
 
     async def utterance(self, text: str, context: s.Activity | None = None) -> RouteDecision:
         return await self.route_utterance(text, context or self.state.activity, self.vision.capture())
@@ -623,32 +705,19 @@ class StateMachine:
                 self.cue("THINKING")
                 self.log("SLOW_BRAIN", f"正在解析语音意图 · {text}")
                 self.snapshot()
-            decision = await self.router.route(text, lambda: self.log("SLOW_BRAIN", "远程路由未就绪 · 已切换本地规则"))
-            query = decision.custom_query if decision.intent == Intent.LONG_TERM_PREF else None
-            if decision.intent == Intent.ONE_SHOT_PLAY and decision.track:
-                _, match = self.match_request(decision.track, decision.profile or self.state.current_profile)
-                if not match or match.preview:
-                    query = decision.track
-            tracks = []
-            if query and self.netease and self.netease.enabled:
-                try:
-                    if self.netease.status()["syncing"]:
-                        await self.netease.connect()
-                    tracks = await self.netease.search(query, 5 if decision.custom_query else 1)
-                except Unavailable:
-                    self.log("SLOW_BRAIN", "网易云检索暂不可用 · 使用已载入曲库")
+            decision = await self.router.route(text, lambda: self.log("SLOW_BRAIN", "已使用本地规则解析"))
+            tracks = await self.resolve_tracks(decision)
             if self.prior_revision != revision:
                 return decision
-            learned = None
-            if decision.intent == Intent.PLAYBACK_CONTROL and decision.action in ("PAUSE", "NEXT"):
-                learned = self.vision.learn(pairing, "PAUSE_MUTE" if decision.action == "PAUSE" else "NEXT_TRACK", text)
-            self.apply_route(decision, context, tracks)
-            if learned:
-                self.cue("SYNAPSE_WINK", learned.label, taffy="ok")
-                # The board can show the name strip once the full-screen OK animation finishes.
-                self.anim_until += TAFFY_HIGHLIGHT_SECONDS
-                if pairing.gesture.crop is not None:
-                    self.vision.name_gesture(learned.id, pairing.gesture.crop)
+            success = self.apply_route(decision, context, tracks)
+            if success and pairing:
+                learned = self.vision.learn(pairing, decision, text, tracks, self.command_summary(decision))
+                if learned:
+                    self.cue("SYNAPSE_WINK", learned.label, taffy="ok")
+                    # The board can show the name strip once the full-screen OK animation finishes.
+                    self.anim_until += TAFFY_HIGHLIGHT_SECONDS
+                    if pairing.gesture.crop is not None:
+                        self.vision.name_gesture(learned.id, pairing.gesture.crop)
             self.log("SLOW_BRAIN", f"{decision.intent.value} · {text}")
             chime = "reject" if decision.intent == Intent.OUT_OF_SCOPE else "confirm"
             self.emit(s.AudioCommand(payload=self.voice.confirmation(decision.reply_tts, chime)))

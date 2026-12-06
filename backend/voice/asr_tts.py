@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import re
 from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlencode
@@ -56,8 +57,10 @@ class VoiceFeedback:
         await asyncio.gather(*jobs, return_exceptions=True)
 
 
-HOTWORDS = ("播放、暂停、下一首、调高音量、纯器乐、雨声、专注计时、现在临时放首《晴天》、以后看书。"
-            "邓紫棋、周杰伦、晴天、稻香、泡沫、光年之外、喜欢你、后会无期。")
+HOTWORDS = ("播放、暂停、下一首、换一首、来一首、适合夜晚的歌、调高音量、纯器乐、雨声、专注计时、现在临时放首《晴天》、以后看书。"
+            "R&B、说唱、民谣、爵士、摇滚、古典、电子。邓紫棋、周杰伦、晴天、稻香、泡沫、光年之外、喜欢你、后会无期。")
+SILENT_OUTRO = re.compile(r"(?:(?:欢迎|感谢|谢谢)(?:大家的?|您的?|你的?)?(?:收听|观看|收看)(?:本期节目)?)+")
+TRANSCRIPT_VARIANTS = str.maketrans("謝觀區讚贊訂閱轉發賞鏡與欄", "谢观区赞赞订阅转发赏镜与栏")
 MIME_TYPES = {
     "wav": "audio/wav", "x-wav": "audio/wav", "wave": "audio/wav", "vnd.wave": "audio/wav",
     "webm": "audio/webm", "mpeg": "audio/mpeg", "mp3": "audio/mpeg", "x-mp3": "audio/mpeg",
@@ -104,7 +107,8 @@ async def transcribe(settings: Settings, file: UploadFile,
         if raw is None:
             return ""
         text = normalize_utterance(raw)
-        spoken = "".join(c for c in text if c.isalnum())
-        if not spoken or spoken.upper() == "NONE":
+        spoken = "".join(c for c in text if c.isalnum()).casefold().translate(TRANSCRIPT_VARIANTS)
+        if (spoken in ("", "none", "谢谢大家") or SILENT_OUTRO.fullmatch(spoken)
+                or spoken.startswith(("字幕由", "请不吝点赞订阅"))):
             return ""
         return UtterancePayload(text=text).text

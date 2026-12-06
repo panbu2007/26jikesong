@@ -105,10 +105,25 @@ PROFILE_PATTERN = re.compile(r"(?<![a-z])(?:" + "|".join(
 ) + r")(?![a-z])", re.I)
 DIGITS = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"〇": 0, "两": 2}
 NUMBER = r"(?:\d+|[零〇一二两三四五六七八九十百千万]+)"
-MUSIC_VERB = re.compile(rf"(?:播放|点播|换成|换到|放(?!松|慢)|听|来|点(?={NUMBER}首|首))(?:上|一曲|{NUMBER}首|首|点儿?)?"
+# Specific listening goals take priority over a time of day, e.g. 深夜助眠.
+MOOD_PROFILES = (
+    ("piano_calm", r"助眠|冥想|安静|治愈|清晨|舒缓"),
+    ("rnb_soul", r"慵懒|微醺|浪漫|律动"),
+    ("rock_band", r"提神|振奋|运动|燃一点|带劲"),
+    ("upbeat_pop", r"开心|阳光|轻快"),
+    ("lofi_beats", r"放松"),
+    ("folk_acoustic", r"夜晚|晚上|深夜|夜间|夜里|睡前|温柔|晚风"),
+)
+MOOD_WORDS = "|".join(words for _, words in MOOD_PROFILES)
+MOOD_DESCRIPTION = re.compile(rf"《[^》]*》|(?:最?适合(?:在)?|比较|让人)?(?:{MOOD_WORDS})"
+                              r"(?:一点|一些|点)?(?:看书|阅读|学习|写代码|编程|工作)?(?:的时候|时)?(?:听听?)?的?")
+SONG_QUESTION = re.compile(r"哪一?首|(?:哪[些个]|什么|有(?:什么|没有)|有(?=适合))(?=[^。！？!?]*(?:歌|音乐|曲))")
+MUSIC_VERB = re.compile(rf"(?:播放|点播|换成|换到|放(?!松|慢)|听|来|[点换](?={NUMBER}首|首)|"
+                        rf"(?:推荐|挑|选)(?=[^。！？!?]*(?:首|歌|曲|音乐))|{SONG_QUESTION.pattern})(?:上|一曲|{NUMBER}首|首|点儿?)?"
                         r"|\b(?:play|put on|listen to|switch to)\s+(?:some\s+)?", re.I)
 HABIT = re.compile(r"以后|今后|每次|总是|习惯|默认|记住|往后|\balways\b|\bfrom now on\b|\bby default\b", re.I)
 NAMED_REQUEST = re.compile(rf"^(?:请|给我|帮我|我想|先|临时|现在|这次)*(?:点播|(?:播放|点|放|听|来)(?:一曲|{NUMBER}首|首))")
+MUSIC_REQUEST = re.compile(rf"(?:[来放听换选挑](?:{NUMBER}首|首|点)|点播|播放《|推荐(?:首|{NUMBER}首))")
 TIME = re.compile(rf"({NUMBER}|半)(个?小时|分钟|分(?!钟)|秒钟?)")
 TITLES = r"光年之外|晴天|泡沫|稻香|喜欢你|后会无期"
 OFF = r"关掉|关闭|取消|停止|停掉|不要|去掉|撤掉|关了|关上|关.{0,2}声"
@@ -150,18 +165,28 @@ def exact_genre(text: str) -> s.SoundTarget | None:
                  if re.fullmatch(rf"(?:{genre})(?:音乐|歌曲|\s+music)?", text.strip(), re.I)), None)
 
 
-def music_query(utterance: str) -> str | None:
+def music_query(subject: str) -> str | None:
     # Keep Latin names, spaces and title punctuation intact for catalogue searches.
-    match = MUSIC_VERB.search(utterance)
-    if not match:
-        return None
-    query = utterance[match.end():].strip(" ,，。.!?！、")
+    query = subject.strip(" ,，。.!?！、")
     condition = re.search(r"\s+(?:when(?:ever)?|while)\s+", query, re.I)
     if condition and activity(query[condition.start():]):
         query = query[:condition.start()]
     query = re.sub(r"(?:听听|吧)$", "", query).strip()
     query = re.sub(r"的(?:歌曲|歌|音乐)$", "", query).strip(" 《》“”")
-    return query if query and query not in ("歌", "音乐", "一首", "首歌", "点歌") else None
+    if re.fullmatch(r"(?:什么|哪一?首|哪些|一?首|点)?(?:歌曲?|音乐|曲子)?(?:吗|呢)?", query):
+        return None
+    return query or None
+
+
+def selection_mood(request: str, subject: str, has_selector: bool) -> s.ProfileId | None:
+    # Without a command or question, accept just a music description such as “安静的音乐”.
+    if not has_selector and MOOD_DESCRIPTION.sub("", request).strip(" 。.!?") not in ("歌", "歌曲", "音乐", "曲子"):
+        return None
+    # An unqualified name immediately following 放首/点播 can itself be a title, e.g. 安静.
+    if NAMED_REQUEST.match(request) and not re.search(r"适合|[的听]$|歌|音乐|曲子", subject):
+        return None
+    description = re.sub(r"《[^》]*》", "", request)
+    return next((profile for profile, words in MOOD_PROFILES if re.search(words, description)), None)
 
 
 def local_route(utterance: str) -> RouteDecision:
@@ -170,19 +195,26 @@ def local_route(utterance: str) -> RouteDecision:
     reject = RouteDecision(intent=Intent.OUT_OF_SCOPE)
     habit = HABIT.search(utterance)
     # A correction may mention the previous music before “以后”; search for the requested replacement.
-    query = (music_query(utterance[habit.end():]) if habit else None) or music_query(utterance)
-    matches = list(PROFILE_PATTERN.finditer(utterance))
-    profile = matches[-1].lastgroup if matches else None
+    selector = MUSIC_VERB.search(utterance, habit.end()) if habit else None
+    request = utterance[habit.end():] if selector else utterance
+    selector = selector or MUSIC_VERB.search(utterance)
+    subject = (utterance[selector.end():] if selector else request).strip(" ,，。.!?！、")
+    mood = selection_mood(request, subject, selector is not None)
+    if mood:
+        subject = MOOD_DESCRIPTION.sub(lambda m: m[0] if m[0].startswith("《") else "", subject)
+    query = music_query(subject) if selector or mood else None
+    matches = [m.lastgroup for m in PROFILE_PATTERN.finditer(request) if not (mood and m.lastgroup == "SILENCE")]
+    profile = matches[-1] if matches else mood
     if query and "《" not in utterance and exact_genre(query) not in (None, "SILENCE"):
         query = None
     count = re.search(rf"({NUMBER})首", text)
     requested_count = number(count[1]) if count else 1
     if not 0 < requested_count <= MAX_SAFE_INTEGER:
         return reject
-    if NAMED_REQUEST.match(text) and query and not re.match(r"刚才|刚刚|之前|上一回", query):
+    if not habit and NAMED_REQUEST.match(text) and query and not re.match(r"刚才|刚刚|之前|上一回", query):
         return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=None if profile == "SILENCE" else profile,
                              track=query, track_count=requested_count, reply_tts="好，临时点播")
-    if BOUNDARY.search(text):
+    if BOUNDARY.search(text) and not MUSIC_REQUEST.search(text):
         return reject
 
     scene = activity(utterance)
@@ -217,16 +249,26 @@ def local_route(utterance: str) -> RouteDecision:
             return RouteDecision(intent=Intent.AMBIENT_CONTROL, enabled=not closing, ambient_layer=None if closing else layer,
                                  reply_tts="环境音已关闭" if closing else ("已叠加雨声" if layer == "rain" else "已点起壁炉"))
 
-    dark = re.search(r"暗光|晚上|夜间|夜里|深夜|关灯|黑暗", text)
-    bright = re.search(r"亮光|明亮|白天|开灯|亮灯", text)
+    # Only conditions preceding a mood selection bind a preference. A scene inside the
+    # description (“来首适合晚上看书的歌”) qualifies the song.
+    context = utterance[:selector.start()] if mood and selector else text
+    dark = re.search(r"暗光|夜晚|晚上|夜间|夜里|深夜|关灯|黑暗", context)
+    bright = re.search(r"亮光|明亮|白天|开灯|亮灯", context)
     light = "DARK" if dark else "BRIGHT" if bright else "ANY"
     temporary = re.search(r"临时|现在|这次|先放|先来|只听", text)
+    conditional = scene or dark or bright
+    if mood:
+        scene = activity(context)
+        conditional = (scene or dark or bright) and "时" in context and not SONG_QUESTION.search(request)
     if not profile and re.search(r"不要歌词|无人声", text) and (habit or scene):
         profile = "lofi_beats" if scene == s.Activity.CODING else "piano_calm"
-    if (profile or query) and (habit or ((scene or dark or bright) and not temporary)):
+    if (profile or query) and (habit or (conditional and not temporary)):
         return RouteDecision(intent=Intent.LONG_TERM_PREF, context_activity=scene, light=light,
                              profile=profile, custom_query=query if profile != "SILENCE" else None,
                              reply_tts="记住了，保持安静" if profile == "SILENCE" else "已记住听歌偏好")
+    if mood:
+        return RouteDecision(intent=Intent.ONE_SHOT_PLAY, profile=profile, track=query,
+                             track_count=requested_count, reply_tts="好，临时点播")
 
     for dimension, pattern, reply in (
         ("VOCAL_OFF", r"没人声|无人声|不要.*(?:人声|歌词)|去掉.*(?:人声|歌词)|人声太吵|纯器乐|换成纯音乐", "换成纯器乐"),
@@ -240,7 +282,7 @@ def local_route(utterance: str) -> RouteDecision:
     for action, pattern, reply in (
         ("VOLUME_UP", r"(?:音量|声音).*(?:高|大|加|升)|大声[点些]|调高音量", "音量已调高"),
         ("VOLUME_DOWN", r"(?:音量|声音).*(?:低|小|减|降)|小声[点些]|调低音量", "音量已调低"),
-        ("NEXT", r"下一首|切歌|换一首|下首", "换下一首"),
+        ("NEXT", r"[下换]一?首|切歌", "换下一首"),
         ("PAUSE", r"暂停|停一下|停播|嘘|别放了|不要放了|静音|安静", "已暂停"),
     ):
         if re.search(pattern, text):
@@ -261,7 +303,12 @@ def local_route(utterance: str) -> RouteDecision:
 
 SYSTEM_PROMPT = (
     "你是桌面音箱的声学路由器。只输出符合下面 schema 的单个 JSON 对象。"
-    "闲聊、天气、百科、算术、笑话一律 OUT_OF_SCOPE，reply_tts 为空。其余回复为至多15字中文短句。"
+    "根据整句话的目的理解自然口语和听写错字。示例只说明意图，不限制用户的措辞。"
+    "播控、环境音、声场调节和专注钟都在你的范围内。“换一手”即换一首，“买一首/拿一首”即来一首。"
+    "听歌、选歌、推荐曲目以及按氛围、时段或心情找歌都属于桌面声场，即使没有歌名或歌手，"
+    "或问“哪首适合…”“什么歌适合…”，也严禁判为 OUT_OF_SCOPE。"
+    "只有脱离音乐和桌面声场的请求，如天气、气温、新闻、百科、算术、讲笑话、日常闲聊问答，才用 OUT_OF_SCOPE，"
+    "reply_tts 为空。其余回复为至多15字中文短句。"
     "长期习惯、看书时保持安静等有条件的偏好用 LONG_TERM_PREF，未限定光照用 ANY。"
     "context_activity 只填用户指定的活动，提醒休息中的休息不是指定活动。"
     "按中英文流派选 profile。古典钢琴/classical piano=piano_calm，爵士/jazz=acoustic_jazz，"
@@ -271,8 +318,14 @@ SYSTEM_PROMPT = (
     "例如以后看书给我放邓紫棋用 LONG_TERM_PREF、STUDY、rock_band、custom_query=邓紫棋。"
     "赵雷或喜欢你用 folk_acoustic，陶喆或方大同用 rnb_soul，周杰伦或晴天用 upbeat_pop。"
     "看书时放王菲的歌用 LONG_TERM_PREF、STUDY、custom_query=王菲，未知流派可用 upbeat_pop。"
-    "临时点歌用 ONE_SHOT_PLAY，track 填点名的歌手及歌名。单说播放、继续、暂停或下一首用 PLAYBACK_CONTROL，"
-    "action 分别为 RESUME、RESUME、PAUSE、NEXT。"
+    "临时按氛围、时段或心情选歌用 ONE_SHOT_PLAY，直接填最契合的 profile。只有同时点名歌手或曲目才填 track。"
+    "夜晚/深夜/睡前/温柔/晚风选 folk_acoustic 或 acoustic_jazz，助眠/冥想/安静/治愈/清晨选 piano_calm，"
+    "慵懒/微醺/浪漫/律动选 rnb_soul 或 lofi_beats，提神/振奋/运动/燃一点选 rock_band 或 epic_battle，"
+    "开心/阳光/轻快选 upbeat_pop。例如“来首适合夜晚的歌”选 folk_acoustic，“放点深夜助眠的音乐”选 piano_calm，"
+    "“有什么适合放松微醺的歌”选 rnb_soul，“写代码太困了来点带劲的”或“来首提神的歌”选 rock_band。"
+    "这些都是单次点播，当下的活动和心情可以帮助你选歌。"
+    "单说来一首或再来一首可用 ONE_SHOT_PLAY、track_count=1，沿用当前声场。"
+    "播放或继续用 PLAYBACK_CONTROL、RESUME，暂停用 PAUSE，下一首或换首用 NEXT。"
     "连续调节能量或人声用 TUNE_DIMENSION。"
     "雨声用 rain，柴火白噪音用 campfire，关闭环境音用 enabled=false。历史回播用 HISTORY_RECALL。"
     "专注计时单位为秒。安静书房交谈闪避开关用 QUIET_DUCKING_MODE。"
@@ -297,8 +350,15 @@ class LlmRouter:
                         {"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}])
                     decision = RouteDecision.model_validate(obj)
                     normalized = re.sub(r"\s+", "", text)
-                    if BOUNDARY.search(normalized) and not NAMED_REQUEST.match(normalized):
+                    boundary = BOUNDARY.search(normalized)
+                    if boundary and not (NAMED_REQUEST.match(normalized) or MUSIC_REQUEST.search(normalized)):
                         return RouteDecision(intent=Intent.OUT_OF_SCOPE)
+                    if not boundary and decision.intent == Intent.OUT_OF_SCOPE:
+                        fallback = local_route(text)
+                        if fallback.intent != Intent.OUT_OF_SCOPE:
+                            if on_fallback:
+                                on_fallback()
+                            return fallback
                     if decision.intent == Intent.LONG_TERM_PREF and not decision.custom_query:
                         decision.custom_query = local_route(text).custom_query
                     return decision

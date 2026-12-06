@@ -114,9 +114,14 @@ class Hippocampus:
             self.save(state)
         return changed
 
-    def store_reflex(self, item: GestureReflexItem, replace_id: str | None = None) -> None:
-        items = [r for r in self.state.reflexes if r.id not in (item.id, replace_id)]
-        self.save(self.state.model_copy(update={"reflexes": [*items, item]}))
+    def store_reflex(self, item: GestureReflexItem, replace_id: str | list[str] | None = None) -> None:
+        replaced = {item.id}
+        replaced.update([replace_id] if isinstance(replace_id, str) else replace_id or [])
+        old = self.state.reflexes
+        position = next((i for i, r in enumerate(old) if r.id in replaced), len(old))
+        items = [r for r in old if r.id not in replaced]
+        items.insert(position, item)
+        self.save(self.state.model_copy(update={"reflexes": items}))
 
     def reinforce(self, key: tuple[Activity, LightScope, SoundTarget], delta: float) -> SynapseEdge | None:
         state = self.state.model_copy(deep=True)

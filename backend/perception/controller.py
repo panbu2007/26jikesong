@@ -7,9 +7,10 @@ from typing import TYPE_CHECKING
 import httpx
 
 from .. import schemas as s
+from ..brain.llm_router import Intent, RouteDecision
 from ..config import Settings
 from .fast_vision import FastVision, VisionSample
-from .gesture_reflex import GestureReflex, HeldGesture
+from .gesture_reflex import MATCH_THRESHOLD, GestureReflex, HeldGesture
 from .scene_gate import MIN_SCENE_CONFIDENCE, GestureName, RemoteVision, SceneMotion, SceneResult
 
 if TYPE_CHECKING:
@@ -120,11 +121,7 @@ class VisionController:
                                   refs=state.reflexes, crop=crop, consecutive=consecutive)
         state.hand_stability, state.reflex_match_score = self.reflex.stability, self.reflex.score
         if hit:
-            if hit.action == "PAUSE_MUTE":
-                self.machine.play(False)
-            else:
-                self.machine.skip()
-            self.machine.log("FAST_BRAIN", f"无声手势 · {hit.label} → {hit.action}")
+            self.machine.trigger_reflex(hit)
         if sample.preview:
             self.preview, self.preview_seq = sample.preview, sample.seq
             self.notify_stream()
@@ -132,7 +129,8 @@ class VisionController:
         if motion == "moving":
             self.reset_scene()
             state.vlm_status = "idle" if self.remote.enabled else "no_key"
-        elif motion == "settled":
+        elif motion == "settled" and self.reflex.score <= MATCH_THRESHOLD:
+            # A known gesture settling in a new position is handled by the local reflex.
             self.request_scene("姿态稳定")
         if first or hit or gaze_changed or sample.time - self.last_snapshot >= 0.12:
             self.last_snapshot = sample.time
@@ -215,16 +213,27 @@ class VisionController:
         held = self.reflex.capture(perf_counter()) if self.live else None
         return Accompaniment(self.training_revision, held) if held else None
 
-    def learn(self, pairing: Accompaniment | None, action: s.ReflexAction, text: str) -> s.GestureReflexItem | None:
-        if not pairing or not self.live or pairing.revision != self.training_revision:
+    def learn(self, pairing: Accompaniment, decision: RouteDecision, text: str,
+              tracks: list[s.Track], summary: str) -> s.GestureReflexItem | None:
+        if not self.live or pairing.revision != self.training_revision:
             return None
-        item = pairing.gesture.bind(action, text)
-        previous = next((r.id for r in self.state.reflexes if pairing.gesture.same_pose(r)), None)
-        self.machine.memory.store_reflex(item, previous)
+        action: s.ReflexAction = "REPLAY_COMMAND"
+        if decision.intent == Intent.PLAYBACK_CONTROL:
+            if decision.action == "PAUSE":
+                action = "PAUSE_MUTE"
+            elif decision.action == "NEXT":
+                action = "NEXT_TRACK"
+        item = pairing.gesture.bind(action, text).model_copy(update={
+            "bound_decision": decision.model_dump(mode="json"), "bound_tracks": list(tracks), "command_summary": summary,
+        })
+        previous = [r.id for r in self.state.reflexes if pairing.gesture.same_pose(r)]
+        self.machine.memory.store_reflex(item, replace_id=previous)
         self.machine.sync_memory()
         self.machine.save_prefs()
+        self.reflex.last_bound_run = max(self.reflex.last_bound_run, pairing.gesture.run)
         self.reflex.last_fire = perf_counter()
-        self.machine.log("FAST_BRAIN", f"伴随手势习得成功 · {item.label} → {action}")
+        status = "已覆盖手势绑定" if previous else "伴随手势习得成功"
+        self.machine.log("FAST_BRAIN", f"{status} · {item.label} → {summary}")
         return item
 
     def name_gesture(self, item_id: str, crop: bytes):

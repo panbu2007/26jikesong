@@ -46,7 +46,7 @@ Fraction = Annotated[float, Field(ge=0, le=1)]
 Lux = Annotated[int, Field(ge=0, le=1000)]
 Distance = Annotated[float, Field(ge=0)]
 Brain = Literal["FAST_BRAIN", "SLOW_BRAIN"]
-ReflexAction = Literal["PAUSE_MUTE", "NEXT_TRACK"]
+ReflexAction = Literal["PAUSE_MUTE", "NEXT_TRACK", "REPLAY_COMMAND"]
 
 
 class Track(Contract):
@@ -82,8 +82,11 @@ class GestureReflexItem(Contract):
     requires_gaze: bool = True
     action: ReflexAction
     learned_from_utterance: str
-    finger_shape: tuple[float, float, float, float] | None = None
+    finger_shape: tuple[float, ...] | None = None
     lip_distance_range: tuple[float, float] | None = None
+    bound_decision: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
+    bound_tracks: list[Track] = Field(default_factory=list, exclude_if=lambda v: not v)
+    command_summary: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class MemoryState(Contract):
