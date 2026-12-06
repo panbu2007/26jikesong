@@ -11,7 +11,7 @@ import {
   ScanFace,
 } from "lucide-react";
 import { cues, type ClientMessage, type Snapshot } from "../contracts";
-import OledPreview from "./OledPreview";
+import OledPreview, { activeTaffy } from "./OledPreview";
 import { taffyClips } from "./TaffyFrames";
 
 const hand = [
@@ -144,7 +144,7 @@ function CameraView({ state, online, send }: Props) {
 
 export default function Perception({ state, online, send }: Props) {
   const e = state.esp32;
-  const face = state.oled_state.taffy;
+  const face = activeTaffy(state.oled_state.taffy);
   const lightLabel = e.light_level === "DARK" ? "暗光" : "明亮";
   const tapLabel = e.tap_action === "double_tap" ? "双击" : e.tap_action === "single_tap" ? "单击" : "无";
   const tapActive = e.tap_action !== "none";
@@ -163,9 +163,9 @@ export default function Perception({ state, online, send }: Props) {
         <div className="channel-foot">
           <span>
             <i className="dot green" />
-            {(face === "ok" && state.oled_state.toast) || cues[state.oled_state.oled_cue]}
+            {state.oled_state.toast || cues[state.oled_state.oled_cue]}
           </span>
-          <b className="mono">{face && face !== "none" ? taffyClips.get(face)?.label : state.oled_state.mood}</b>
+          <b className="mono">{taffyClips.get(face)?.label ?? "待机"}</b>
         </div>
       </section>
       <section className="panel telemetry">

@@ -38,8 +38,9 @@ export const cues = {
 export type Cue = keyof typeof cues;
 export type Mood = "DEFAULT" | "HAPPY" | "TIRED" | "CURIOUS" | "FROZEN";
 export type Animation = "none" | "wink" | "confused" | "laugh" | "salute" | "ok" | "wave" | "shush" | "thumbs_up";
-export type TaffyExpression = "none" | "idle" | "smile" | "angry" | "cry" | "pout" | "surprise" |
-  "love" | "dizzy" | "wink" | "shy" | "ok" | "salute" | "shush";
+export const taffyExpressions = ["idle", "smile", "angry", "cry", "pout", "surprise", "love",
+  "dizzy", "wink", "shy", "ok", "salute", "shush", "standby"] as const;
+export type TaffyExpression = "none" | (typeof taffyExpressions)[number];
 export type Spectrum = [number, number, number, number, number, number];
 export type Tap = "none" | "single_tap" | "double_tap";
 export type Brain = "FAST_BRAIN" | "SLOW_BRAIN";
@@ -62,6 +63,7 @@ export interface Oled {
   one_shot_anim: Animation;
   taffy: TaffyExpression;
   taffy_elapsed_ms: number;
+  playing?: boolean;
   rain_overlay: boolean;
   privacy_lock: boolean;
   spectrum: Spectrum;

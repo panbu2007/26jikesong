@@ -34,7 +34,7 @@ LANGUAGES = {
 
 
 def verify_snapshot() -> None:
-    for name in ("config.json", "preprocessor_config.json", "tokenizer_config.json",
+    for name in ("config.json", "generation_config.json", "preprocessor_config.json", "tokenizer_config.json",
                  "chat_template.json", "vocab.json"):
         json.loads((MODEL_DIR / name).read_bytes())
     if not (MODEL_DIR / "merges.txt").stat().st_size:
@@ -59,6 +59,8 @@ def prepare_model() -> None:
     source = os.getenv("QWEN_ASR_SOURCE", default_source)
     print(f"Downloading {MODEL_ID} from {source} to {MODEL_DIR}", flush=True)
     if source == "modelscope":
+        os.environ.setdefault("MODELSCOPE_DOWNLOAD_PARALLEL_WORKERS", "8")
+        os.environ.setdefault("MODELSCOPE_DOWNLOAD_PART_SIZE_MB", "16")
         from modelscope import snapshot_download
         snapshot_download(MODEL_ID, local_dir=str(MODEL_DIR))
     elif source == "huggingface":
@@ -71,9 +73,9 @@ def prepare_model() -> None:
 
 
 def load_model():
+    prepare_model()
     from qwen_asr import Qwen3ASRModel
 
-    prepare_model()
     device, dtype = "cpu", torch.float32
     if torch.cuda.is_available():
         device = "cuda:0"
@@ -109,7 +111,7 @@ async def health():
 
 def decode_audio(data: bytes) -> np.ndarray:
     frames = []
-    with av.open(io.BytesIO(data)) as container:
+    with av.open(io.BytesIO(data), options={"protocol_whitelist": "pipe"}) as container:
         if not container.streams.audio:
             raise ValueError("No audio stream")
         resampler = av.AudioResampler(format="fltp", layout="mono", rate=SAMPLE_RATE)
@@ -117,6 +119,7 @@ def decode_audio(data: bytes) -> np.ndarray:
             frames.extend(part.to_ndarray().ravel() for part in resampler.resample(frame))
         frames.extend(part.to_ndarray().ravel() for part in resampler.resample(None))
     pcm = np.concatenate(frames) if frames else np.empty(0, dtype=np.float32)
+    np.nan_to_num(pcm, copy=False)
     return pcm.clip(-1.0, 1.0, out=pcm)
 
 
@@ -168,4 +171,4 @@ if __name__ == "__main__":
         print(f"Verified {MODEL_ID} in {MODEL_DIR}", flush=True)
     else:
         uvicorn.run(app, host=os.getenv("QWEN_ASR_HOST", "127.0.0.1"),
-                    port=int(os.getenv("QWEN_ASR_PORT", "8001")))
+                    port=int(os.getenv("QWEN_ASR_PORT", "8001")), workers=1)

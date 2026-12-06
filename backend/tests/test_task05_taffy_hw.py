@@ -47,6 +47,7 @@ def machine(tmp_path, clock):
 
 @pytest.mark.parametrize("face", [entry[0] for entry in catalog.EXPRESSIONS])
 def test_each_manual_preview_expires_on_both_transports(machine, clock, face):
+    assert machine.state.oled_state.taffy == "standby"
     messages = []
     machine.emit = messages.append
     machine.play(False)
@@ -65,15 +66,17 @@ def test_each_manual_preview_expires_on_both_transports(machine, clock, face):
     assert oled.taffy == face
     clock[0] += 0.002
     machine.tick()
-    assert machine.state.oled_revision == revision + 1
-    assert machine.oled_output()[1].taffy == messages[-1].payload.oled_state.taffy == "none"
+    expected_revision = revision if face == "standby" else revision + 1
+    assert machine.state.oled_revision == expected_revision
+    assert machine.oled_output()[1].taffy == messages[-1].payload.oled_state.taffy == "standby"
     assert oled.title == title and oled.spectrum == [3, 18, 29, 43, 69, 87]
     machine.tick()
-    assert machine.oled_revision == revision + 1
+    assert machine.oled_revision == expected_revision
 
 
 def test_event_highlights_and_paused_companion_face(machine, clock):
     face = machine.state.oled_state
+    assert face.taffy == "standby"
     def say(words):
         return asyncio.run(machine.utterance(words))
 
@@ -97,19 +100,19 @@ def test_event_highlights_and_paused_companion_face(machine, clock):
     assert face.taffy == "smile"
     say("今天上海天气怎么样")
     assert face.taffy == "dizzy"
-    for companion, resting_face in ((False, "none"), (True, "idle")):
+    for companion in (False, True):
         machine.inject(s.MockPayload(taffy_companion_mode=companion))
         say("暂停")
-        assert not machine.state.playing and not face.privacy_lock
+        assert not machine.state.playing and not face.playing and not face.privacy_lock
         assert (face.oled_cue, face.taffy) == ("SHUSH_LOCK", "shush")
         clock[0] += 2.399
         machine.tick()
         assert face.taffy == "shush"
         clock[0] += 0.002
         machine.tick()
-        assert face.taffy == resting_face
+        assert face.taffy == "standby"
     say("恢复播放")
-    assert not face.privacy_lock and face.taffy == "smile"
+    assert face.playing and not face.privacy_lock and face.taffy == "smile"
 
 
 @pytest.mark.parametrize(("words", "action"), [("下一首", "NEXT_TRACK"), ("暂停", "PAUSE_MUTE")])
@@ -129,13 +132,14 @@ def test_accompanying_gesture_displays_ok_and_learned_label(machine, clock, word
     clock[0] += 2.401
     machine.tick()
     wire = machine.oled_output()[1]
-    assert (wire.taffy, wire.toast) == ("none", item.label)
+    assert (wire.taffy, wire.toast) == (machine.companion_face(), item.label)
+    assert wire.taffy != "none"
     clock[0] += 1
     machine.tick()
     assert oled.toast == "" and oled.taffy == machine.companion_face()
 
 
-@pytest.mark.parametrize(("elapsed", "face", "weight"), [(14.999, "pout", 0.53), (15, "none", 0.65)])
+@pytest.mark.parametrize(("elapsed", "face", "weight"), [(14.999, "pout", 0.53), (15, "standby", 0.65)])
 def test_skip_feedback_highlights_only_a_penalized_edge(machine, clock, elapsed, face, weight):
     machine.play(True)
     clock[0] += elapsed
@@ -148,7 +152,7 @@ def test_skip_feedback_highlights_only_a_penalized_edge(machine, clock, elapsed,
 def test_companion_context_and_repeated_preview(machine, clock):
     oled = machine.state.oled_state
     machine.inject(s.MockPayload(taffy_companion_mode=True))
-    assert oled.taffy == "idle"
+    assert oled.taffy == "standby"
     machine.play(True)
     clock[0] += 2.5
     machine.tick()
@@ -167,14 +171,14 @@ def test_companion_context_and_repeated_preview(machine, clock):
     assert oled.taffy == "cry"
     clock[0] += 1.5
     machine.tick()
-    assert oled.taffy == "none"
+    assert oled.taffy == "standby"
     machine.inject(s.MockPayload(taffy_companion_mode=True))
     asyncio.run(machine.utterance("以后打游戏时放钢琴"))
     clock[0] += 3
     machine.tick()
     assert oled.taffy == "love"
     machine.inject(s.MockPayload(taffy_companion_mode=False))
-    assert oled.taffy == "none"
+    assert oled.taffy == "standby"
 
 
 def test_light_attention_without_ultrasound_preserves_gaze_and_switches_sound(machine, monkeypatch):
@@ -238,7 +242,7 @@ def test_input_state_serial_websocket_and_downlink(tmp_path, monkeypatch, clock)
     monkeypatch.setattr(SerialBridge, "_open", open_port)
     with TestClient(create_app(Settings(), memory_path=tmp_path / "memory.json")) as client:
         with client.websocket_connect("/ws") as ws:
-            wait_wire("none")
+            wait_wire("standby")
             state = client.get("/api/state").json()
             assert state["esp32"] == packet and state["serial_port"] == "COM11"
             ws.send_json({"type": "MOCK_INJECT", "payload": {"taffy": "cry"}})
@@ -248,11 +252,11 @@ def test_input_state_serial_websocket_and_downlink(tmp_path, monkeypatch, clock)
                 assert late.receive_json()["payload"]["oled_state"]["taffy_elapsed_ms"] == 1250
             wait_wire("cry", 1250)
             clock[0] += 1.2
-            assert wait_wire("none")["title"] == state["oled_state"]["title"]
+            assert wait_wire("standby")["title"] == state["oled_state"]["title"]
             while True:
                 msg = ws.receive_json()
                 if msg["type"] == "STATE_SNAPSHOT" and msg["payload"]["oled_revision"] >= 2:
-                    assert msg["payload"]["oled_state"]["taffy"] == "none"
+                    assert msg["payload"]["oled_state"]["taffy"] == "standby"
                     break
             ws.send_json({"type": "MOCK_INJECT", "payload": {"oled_cue": "SHUSH_LOCK"}})
             paused = wait_wire("shush", 0)
@@ -431,8 +435,9 @@ def test_board_phase_and_bytes_at_every_frame_boundary(monkeypatch):
     player = runpy.run_path(str(firmware / "taffy_face.py"))["TaffyFace"]
     path = firmware / "taffy_frames.bin"
     packed = path.read_bytes()
-    assert len(packed) == 13 * 16 * 1024
+    assert len(packed) == catalog.frame_count() * catalog.FRAME_BYTES
     face = player(path)
+    assert face.name == "standby"
     screen = SimpleNamespace(blit=lambda buf, x, y: displayed.append(bytes(buf)))
     try:
         for name, _, count, _, _ in catalog.EXPRESSIONS:
@@ -452,3 +457,128 @@ def test_board_phase_and_bytes_at_every_frame_boundary(monkeypatch):
                 elapsed += hold
     finally:
         face._fh.close()
+
+
+def test_oled_composer_defaults_to_standby_without_roboeyes(monkeypatch):
+    class SimFB:
+        def __init__(self, buf, w, h, mode):
+            self.buffer, self.width, self.height, self.mode = buf, w, h, mode
+
+        def _get(self, x, y):
+            if not (0 <= x < self.width and 0 <= y < self.height):
+                return 0
+            if self.mode == 0:  # MONO_VLSB
+                return 1 if (self.buffer[(y >> 3) * self.width + x] & (1 << (y & 7))) else 0
+            stride = (self.width + 7) // 8  # MONO_HLSB (used by ufont glyph bitmaps)
+            return 1 if (self.buffer[y * stride + (x >> 3)] & (0x80 >> (x & 7))) else 0
+
+        def pixel(self, x, y, c=None):
+            if c is None:
+                return self._get(x, y)
+            if 0 <= x < self.width and 0 <= y < self.height:
+                idx = (y >> 3) * self.width + x
+                bit = 1 << (y & 7)
+                if c:
+                    self.buffer[idx] |= bit
+                else:
+                    self.buffer[idx] &= ~bit
+
+        def fill(self, c):
+            fill_byte = 0xFF if c else 0x00
+            for i in range(len(self.buffer)):
+                self.buffer[i] = fill_byte
+
+        def hline(self, x, y, w, c):
+            for dx in range(w):
+                self.pixel(x + dx, y, c)
+
+        def vline(self, x, y, h, c):
+            for dy in range(h):
+                self.pixel(x, y + dy, c)
+
+        def rect(self, x, y, w, h, c):
+            self.hline(x, y, w, c)
+            self.hline(x, y + h - 1, w, c)
+            self.vline(x, y, h, c)
+            self.vline(x + w - 1, y, h, c)
+
+        def fill_rect(self, x, y, w, h, c):
+            for dy in range(h):
+                self.hline(x, y + dy, w, c)
+
+        def blit(self, src, x, y, key=-1):
+            for sy in range(src.height):
+                for sx in range(src.width):
+                    val = src._get(sx, sy)
+                    if val != key:
+                        self.pixel(x + sx, y + sy, val)
+
+    firmware = ROOT / "firmware_esp32"
+    monkeypatch.chdir(firmware)
+    monkeypatch.syspath_prepend(str(firmware))
+    monkeypatch.syspath_prepend(str(firmware / "vendor"))
+    now = [0]
+    monkeypatch.setattr(time, "ticks_ms", lambda: now[0], raising=False)
+    monkeypatch.setattr(time, "ticks_diff", lambda end, start: end - start, raising=False)
+    monkeypatch.setitem(sys.modules, "framebuf", SimpleNamespace(MONO_VLSB=0, MONO_HLSB=1, FrameBuffer=SimFB))
+    monkeypatch.setitem(sys.modules, "machine", SimpleNamespace(I2C=object, SPI=object, Pin=object))
+    monkeypatch.setitem(sys.modules, "ssd1309", SimpleNamespace(Display=object))
+    monkeypatch.setitem(sys.modules, "roboeyes", None)  # Importing roboeyes would raise ModuleNotFoundError.
+    sys.modules.pop("ufont", None)
+
+    presented = []
+    screen_fb = SimFB(bytearray(catalog.FRAME_BYTES), 128, 64, 0)
+    display = SimpleNamespace(
+        CONTRAST_CONTROL=0x81,
+        monoFB=screen_fb,
+        present=lambda: presented.append(bytes(screen_fb.buffer)),
+        write_cmd=lambda cmd: None,
+    )
+    composer_cls = runpy.run_path(str(firmware / "oled_composer.py"))["OledComposer"]
+    composer = composer_cls(display)
+    try:
+        packed = (firmware / "taffy_frames.bin").read_bytes()
+        standby_offset = catalog.start_of("standby") * catalog.FRAME_BYTES
+        standby_fb = SimFB(packed[standby_offset:standby_offset + 1024], 128, 64, 0)
+        assert composer.state["taffy"] == "standby"
+        assert len(presented) == 1
+        # Left column x=0..55 matches standby shifted left by 35px; gutter x=56..58 and right margin x=126..127 are clear.
+        for y in range(64):
+            for x in range(56):
+                assert screen_fb.pixel(x, y) == standby_fb.pixel(x + 35, y)
+            for x in (56, 57, 58, 126, 127):
+                assert screen_fb.pixel(x, y) == 0
+        # Paused bars (❚❚) at x=60..61 and x=64..65, plus Chinese title glyphs in y=19..34.
+        assert screen_fb.pixel(60, 8) == 1 and screen_fb.pixel(62, 8) == 0 and screen_fb.pixel(64, 8) == 1
+        assert sum(screen_fb.pixel(x, y) for y in range(19, 35) for x in range(59, 126)) > 40
+
+        composer.update()
+        assert len(presented) == 1  # Short static title and paused state do not re-present redundantly.
+
+        # Playing long Chinese title scrolls smoothly and renders play icon + spectrum bars.
+        composer.apply({"playing": True, "title": "邓紫棋 - 光年之外", "spectrum": [20, 60, 100, 50, 80, 40]})
+        composer.update()
+        assert len(presented) == 2
+        assert screen_fb.pixel(60, 5) == 1 and screen_fb.pixel(63, 8) == 1 and screen_fb.pixel(63, 5) == 0
+        assert screen_fb.pixel(59 + 2 * 12, 43) == 1  # 100% spectrum bar reaches y=43 (height 18).
+        before_scroll = bytes(screen_fb.buffer)
+        now[0] += 1400
+        composer.update()
+        assert len(presented) == 3 and bytes(screen_fb.buffer) != before_scroll
+
+        # Event highlight switches to full-screen centered 128x64 Taffy frame, then returns to split standby.
+        composer.apply({"taffy": "smile", "taffy_elapsed_ms": 0})
+        composer.update()
+        smile_offset = catalog.start_of("smile") * catalog.FRAME_BYTES
+        assert composer.state["taffy"] == "smile"
+        assert presented[-1] == packed[smile_offset:smile_offset + 1024]
+
+        composer.apply({"taffy": "none"})
+        composer.update()
+        assert composer.state["taffy"] == "standby"
+        assert screen_fb.pixel(59 + 2 * 12, 43) == 1
+    finally:
+        if composer._taffy:
+            composer._taffy._fh.close()
+        if composer._font and hasattr(composer._font, "font"):
+            composer._font.font.close()

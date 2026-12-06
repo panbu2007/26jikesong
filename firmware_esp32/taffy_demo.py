@@ -31,7 +31,7 @@ ALIASES.update({
     "爱心": "love",
     "晕乎": "dizzy",
     "圈圈": "dizzy",
-    "默认": "idle",
+    "默认": "standby",
     "好的": "ok",
     "OK": "ok",
     "ok": "ok",
@@ -61,7 +61,7 @@ def main():
     face = TaffyFace()
     order = [item[0] for item in EXPRESSIONS]
     dwell = {name: tour_hold_ms(name) for name in order}
-    index = 0
+    index = order.index(face.name)
     manual = False
     started = time.ticks_ms()
     stream = getattr(sys.stdin, "buffer", sys.stdin)

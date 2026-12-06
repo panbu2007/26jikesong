@@ -37,7 +37,7 @@ OledCue = Literal["IDLE_BREATH", "WAKE_GAZE", "THINKING", "TUNE_HAPPY", "AMBIENT
 Mood = Literal["DEFAULT", "HAPPY", "TIRED", "CURIOUS", "FROZEN"]
 Animation = Literal["none", "wink", "confused", "laugh", "salute", "ok", "wave", "shush", "thumbs_up"]
 TaffyExpression = Literal["none", "idle", "smile", "angry", "cry", "pout", "surprise", "love",
-                          "dizzy", "wink", "shy", "ok", "salute", "shush"]
+                          "dizzy", "wink", "shy", "ok", "salute", "shush", "standby"]
 TapAction = Literal["none", "single_tap", "double_tap"]
 DriverMode = Literal["SPI_7PIN", "I2C_4PIN"]
 Percent = Annotated[int, Field(strict=True, ge=0, le=100)]
@@ -101,8 +101,9 @@ class OledStatePayload(Contract):
     oled_cue: OledCue = "IDLE_BREATH"
     mood: Mood = "DEFAULT"
     one_shot_anim: Animation = "none"
-    taffy: TaffyExpression = "none"
+    taffy: TaffyExpression = "standby"
     taffy_elapsed_ms: int = Field(default=0, ge=0)
+    playing: bool = False
     rain_overlay: bool = False
     privacy_lock: bool = False
     spectrum: Spectrum = Field(default_factory=lambda: [0] * 6)

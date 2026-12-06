@@ -29,8 +29,9 @@ CUES: dict[s.OledCue, tuple[s.Mood, s.Animation]] = {
 }
 TAFFY_HIGHLIGHT_SECONDS = 2.4
 CUE_FACES: dict[s.OledCue, s.TaffyExpression] = {
-    "WAKE_GAZE": "surprise", "TUNE_HAPPY": "smile", "SYNAPSE_WINK": "wink",
-    "SHUSH_LOCK": "shush", "FOCUS_TIMER": "salute", "BOUNDARY_CONFUSED": "dizzy",
+    "WAKE_GAZE": "surprise", "THINKING": "idle", "TUNE_HAPPY": "smile",
+    "AMBIENT_RAIN": "idle", "SYNAPSE_WINK": "wink", "SHUSH_LOCK": "shush",
+    "FOCUS_TIMER": "salute", "BOUNDARY_CONFUSED": "dizzy",
 }
 
 
@@ -61,7 +62,8 @@ class StateMachine:
         self.state.current_track = self.context_track(profile)
         self.state.oled_state.title = library.title(profile, self.state.current_track)
         self.oled_revision = 0
-        self.taffy_started_at = self.taffy_until = 0.0
+        self.taffy_started_at = monotonic()
+        self.taffy_until = 0.0
         self.anim_until = self.tap_until = self.listened = 0.0
         self.started_at: float | None = None
         self.play_requested = False
@@ -102,10 +104,8 @@ class StateMachine:
 
     def companion_face(self) -> s.TaffyExpression:
         state = self.state
-        if not state.taffy_companion_mode:
-            return "none"
-        if not state.playing:
-            return "idle"
+        if not state.taffy_companion_mode or not state.playing:
+            return "standby"
         if state.light_level == s.LightLevel.DARK:
             return "shy"
         if self.track_edge and any(e.origin == "explicit_override" and
@@ -124,7 +124,7 @@ class StateMachine:
         if now < self.taffy_until:
             return False
         self.taffy_until = 0.0
-        face = "none" if oled.oled_cue == "SYNAPSE_WINK" and oled.toast else self.companion_face()
+        face = self.companion_face()
         if face == oled.taffy:
             return False
         oled.taffy, self.taffy_started_at = face, now
@@ -234,6 +234,7 @@ class StateMachine:
         self.bind_track_edge()
         self.last_volume_turn = float("-inf")
         state.playing = self.play_requested and target != "SILENCE"
+        state.oled_state.playing = state.playing
         self.started_at = monotonic() if state.playing else None
         self.listened = 0.0
         if target == "SILENCE":
@@ -288,6 +289,7 @@ class StateMachine:
                 self.one_shot(target, self.context_track(target, edge=study), "主动播放 · 临时唤醒")
             return
         state.playing = enabled
+        state.oled_state.playing = state.playing
         if state.playing and self.started_at is None:
             self.started_at = monotonic()
         elif not state.playing:
@@ -458,6 +460,8 @@ class StateMachine:
             if data.oled_cue == "SHUSH_LOCK":
                 self.play(False)
             else:
+                if data.oled_cue == "IDLE_BREATH":
+                    self.taffy_until = 0.0
                 self.cue(data.oled_cue)
         if data.mood:
             state.oled_state.mood = data.mood

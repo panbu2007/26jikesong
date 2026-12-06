@@ -58,7 +58,8 @@ export class WebAudioEngine {
   synthFallback(track: Track, channel: "music" | "ambient" = "music") {
     if (channel === "ambient")
       return this.ambientKey === track.url && !!this.ambient && !this.ambient.media;
-    return !this.pending && this.active?.key === track.url && !this.active.voice.media;
+    const current = this.active ?? this.paused;
+    return !this.pending && current?.key === track.url && !current.voice.media;
   }
 
   private context() {

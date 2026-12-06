@@ -1,6 +1,6 @@
 import catalog from "../../../firmware_esp32/taffy_catalog.py?raw";
 import framesUrl from "../../../firmware_esp32/taffy_frames.bin?url";
-import type { TaffyExpression } from "../contracts";
+import { taffyExpressions, type TaffyExpression } from "../contracts";
 
 const WIDTH = 128, HEIGHT = 64, FRAME_BYTES = WIDTH * HEIGHT / 8;
 const INK = [215, 249, 213, 255], BLACK = [10, 17, 14, 255];
@@ -16,14 +16,18 @@ interface Clip {
 export const taffyClips = new Map<Exclude<TaffyExpression, "none">, Clip>();
 let frameCount = 0;
 for (const row of catalog.matchAll(/\(\s*"([a-z_]+)",\s*"([^"]+)",\s*\(([\d,\s]+)\)\s*\)/g)) {
-  const holds = row[3].split(",").map(Number);
-  if (holds.length !== 16 || holds.some(ms => ms <= 0)) throw Error("塔菲帧时长无效");
-  taffyClips.set(row[1] as Exclude<TaffyExpression, "none">, {
-    label: row[2], first: frameCount, holds, period: holds.reduce((sum, ms) => sum + ms, 0),
-  });
+  const holds = row[3].trim().replace(/,$/, "").split(",").map(Number);
+  if (holds.some(ms => !Number.isSafeInteger(ms) || ms <= 0)) throw Error("塔菲帧时长无效");
+  const name = taffyExpressions.find(expression => expression === row[1]);
+  if (name) {
+    taffyClips.set(name, {
+      label: row[2], first: frameCount, holds, period: holds.reduce((sum, ms) => sum + ms, 0),
+    });
+  }
+  // Firmware-only clips also occupy space in the shared frame pack.
   frameCount += holds.length;
 }
-if (taffyClips.size !== 13) throw Error("塔菲表情目录不完整");
+if (!taffyClips.size) throw Error("塔菲表情目录为空");
 
 let source: Promise<Uint8Array> | undefined;
 export function loadTaffyFrames() {
@@ -48,12 +52,14 @@ export function frameAt(clip: Clip, elapsedMs: number) {
   return clip.first;
 }
 
-export function decodeTaffy(bytes: Uint8Array, frame: number, image: ImageData) {
+export function decodeTaffy(bytes: Uint8Array, frame: number, image: ImageData, offsetX = 0) {
   const base = frame * FRAME_BYTES;
   for (let y = 0; y < HEIGHT; y++) {
     const page = base + (y >> 3) * WIDTH, bit = 1 << (y & 7);
     for (let x = 0; x < WIDTH; x++) {
-      image.data.set(bytes[page + x] & bit ? INK : BLACK, (y * WIDTH + x) * 4);
+      const sx = x - offsetX;
+      const lit = sx >= 0 && sx < WIDTH && (bytes[page + sx] & bit) !== 0;
+      image.data.set(lit ? INK : BLACK, (y * WIDTH + x) * 4);
     }
   }
 }

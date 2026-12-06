@@ -22,6 +22,7 @@ import {
 } from "../contracts";
 import VoiceInput from "./VoiceInput";
 import type { WebAudioEngine } from "../audio/WebAudioEngine";
+import { activeTaffy } from "./OledPreview";
 import { taffyClips } from "./TaffyFrames";
 
 const scripts = [
@@ -103,13 +104,14 @@ interface ControlProps {
 }
 
 export function TaffyControls({ state, inject, online }: ControlProps) {
+  const face = activeTaffy(state.oled_state.taffy);
   return (
     <section className="panel">
       <header className="panel-head"><h2><Monitor />OLED 塔菲模式</h2></header>
       <fieldset className="taffy-controls" disabled={!online}>
         <div className="segment taffy-modes" role="group" aria-label="塔菲显示模式">
           <button aria-pressed={!state.taffy_companion_mode}
-            onClick={() => inject({ taffy_companion_mode: false })}>事件高光 · 2.4s</button>
+            onClick={() => inject({ taffy_companion_mode: false })}>默认待机 · 2.4s</button>
           <button aria-pressed={state.taffy_companion_mode}
             onClick={() => inject({ taffy_companion_mode: true })}>常驻陪伴</button>
         </div>
@@ -117,7 +119,7 @@ export function TaffyControls({ state, inject, online }: ControlProps) {
           <legend>表情预览</legend>
           <div className="taffy-grid">
             {Array.from(taffyClips, ([name, clip]) => (
-              <button key={name} aria-pressed={state.oled_state.taffy === name}
+              <button key={name} aria-pressed={face === name}
                 onClick={() => inject({ taffy: name })}>{clip.label}</button>
             ))}
           </div>

@@ -111,9 +111,11 @@ def test_local_only_without_cloud_key_uses_rules(voice_app, primary, fallbacks):
         return httpx.Response(200, json={"text": "把凳子騎的泡沫聲音調輕一點"})
 
     with client_for(provider, key="", primary=primary, fallbacks=fallbacks) as client:
-        assert client.get("/api/state").json()["cloud_asr_available"] is True
+        before = client.get("/api/state").json()
+        assert before["cloud_asr_available"] is True
         assert not client.app.state.machine.router.remote_enabled
         result = client.post("/api/voice/transcribe", files=files).json()
+        assert client.get("/api/state").json()["esp32"]["vol"] == before["esp32"]["vol"] - 10
     assert result["status"] == "ok" and result["text"] == "把邓紫棋的泡沫声音调轻一点"
     assert result["route"]["action"] == "VOLUME_DOWN" and calls == [LOCAL + "audio/transcriptions"]
 
@@ -140,3 +142,18 @@ def test_local_hallucination_stops_fallback_and_routing(voice_app):
     with client_for(provider, fallbacks="qwen3-omni-flash") as client:
         result = client.post("/api/voice/transcribe", files=files).json()
     assert result == {"status": "no_speech", "reason": "empty_transcript", "text": "", "route": None}
+
+
+@pytest.mark.parametrize("fallbacks", ["", "whisper-1"])
+def test_missing_local_base_skips_only_local_node(voice_app, fallbacks):
+    client_for, files = voice_app
+    calls = []
+
+    def provider(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"text": ""})
+
+    with client_for(provider, local_base=" ", fallbacks=fallbacks) as client:
+        result = client.post("/api/voice/transcribe", files=files).json()
+    assert result["reason"] == ("empty_transcript" if fallbacks else "asr_unavailable")
+    assert calls == ([CLOUD + "/audio/transcriptions"] if fallbacks else [])

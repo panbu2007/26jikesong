@@ -5,7 +5,7 @@
 1. 给 ESP32-S3-N16R8 准备 MicroPython 的 `ESP32_GENERIC_S3-SPIRAM_OCT` 固件。在 Thonny 中选择「MicroPython (ESP32)」与对应的 COM 口。[MicroPython 官方下载页](https://micropython.org/download/ESP32_GENERIC_S3/)
 2. 按下表的 GPIO 编号断电接线，各模块共地。
 3. 在 Thonny 的文件面板按下表上传运行文件与 `/hw_selftest.py`。首次接线时可以最后再上传 `/main.py`，先用 F5 运行自检。
-4. 打开设备上的 `/hw_selftest.py`，按 **F5**。每 2.2 秒切换一次，循环依次展示 DEFAULT、HAPPY、CURIOUS、左眼 wink、困惑摇头、雨滴叠加六段频谱及中文曲名。每 0.5 秒 Shell 输出原始 ADC、归一化光强、旋钮计数、音量、按键与触摸电平。400 ms 内双击可看到 `TOUCH_TAP double_tap`。按 **Ctrl+C** 结束。
+4. 打开设备上的 `/hw_selftest.py`，按 **F5**。每 2.8 秒切换一次，依次循环展示塔菲 `standby`（待机）、`smile`、`surprise`、`wink`、`ok`、`salute`、`shush` 像素动画。每 0.5 秒 Shell 输出原始 ADC、归一化光强、旋钮计数、音量、按键与触摸电平。400 ms 内双击可看到 `TOUCH_TAP double_tap`。按 **Ctrl+C** 结束。
 
 | 外设 | 接线 |
 | --- | --- |
@@ -25,9 +25,9 @@
 | 设备位置 | 用途 | 文件 |
 | --- | --- | --- |
 | `/` | 开机主程序、引脚和输入 | `main.py`、`pin_config.py`、`sensors.py` |
-| `/` | OLED 合成与手势叠加 | `oled_composer.py`、`hand_gestures.py` |
-| `/` | 塔菲播放、帧目录和位图 | `taffy_face.py`、`taffy_catalog.py`、`taffy_frames.bin`（212,992 字节） |
-| `/vendor/` | 屏幕、眼睛和字库 | `ssd1309.py`、`roboeyes.py`、`fbutil.py`、`ufont.py`、`unifont-14-12917-16.v3.bmf` |
+| `/` | OLED 塔菲显示合成 | `oled_composer.py` |
+| `/` | 塔菲播放、帧目录和位图 | `taffy_face.py`、`taffy_catalog.py`、`taffy_frames.bin`（221,184 字节） |
+| `/vendor/` | 屏幕驱动与中文点阵字库 | `ssd1309.py`、`ufont.py`、`unifont-14-12917-16.v3.bmf` |
 | `/`（按需） | 外设自检、塔菲轮播、手势测试、独立点屏 | `hw_selftest.py`、`taffy_demo.py`、`test_gestures.py`、`oled_test.py` |
 
 仅电脑端使用 `art/`（含 PNG 原画、逐帧图和对照素材）、`preview/`（含 GIF 和 HTML）、`tools/`（生成脚本）与 README。发行时保留 `vendor/licenses/` 的第三方许可。板端直接从帧包按帧读取，每帧 1,024 字节。
@@ -77,6 +77,6 @@ python3 firmware_esp32/tools/gen_taffy_frames.py
 
 更新开发板时，将本目录的 `taffy_catalog.py`、`taffy_face.py`、`taffy_frames.bin`、`taffy_demo.py` 和 `oled_composer.py` 一起传到设备根目录。显示驱动和接线见本页上方。在 Thonny 打开 `taffy_demo.py` 并按 F5 开始轮播，每 2.8 秒切换一次。在 Shell 输入上表中的名字可锁定动画，输入 `循环` 恢复轮播。
 
-主程序跑着时，也可以往串口发一行带 `oled_cue` 的 JSON，例如 `{"oled_cue":"IDLE_BREATH","taffy":"cry"}`。`taffy` 为 `none` 时回到原来的眼神和底栏。主机如果每帧都下发状态且不带 `taffy` 字段，板子会保持上一次的表情。
+主程序跑着时，也可以往串口发一行带 `oled_cue` 的 JSON，例如 `{"oled_cue":"IDLE_BREATH","taffy":"cry"}`。默认与 `taffy` 为 `none` 时均显示塔菲 `standby`（待机）动画。主机如果每帧都下发状态且不带 `taffy` 字段，板子会保持上一次的表情。
 
-控制台默认播放 2.4 秒事件高光，到期恢复歌名和频谱。「常驻陪伴」会按播放与光照状态选择表情，暂停时在「嘘」高光结束后回到待机表情。主机在串口和网页快照中同时提供 `taffy_elapsed_ms`，供两端按同一播放进度查帧。
+控制台默认常驻塔菲「左待机呼吸 + 右歌名/进度/频谱」分栏画面，交互事件触发 2.4 秒全屏表情高光，到期自动回到分栏待机。「常驻陪伴」会按播放与光照状态全屏展示对应表情，暂停时在「嘘」高光结束后回到分栏待机。主机在串口和网页快照中同时提供 `taffy_elapsed_ms`，供两端按同一播放进度查帧。

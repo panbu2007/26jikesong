@@ -21,7 +21,7 @@ class TaffyFace:
         self.frame = 0
         self._last = time.ticks_ms()
         self._acc = 0
-        self.set("idle")
+        self.set("standby")
 
     def set(self, name):
         start = 0
