@@ -3,7 +3,7 @@
 Upload next to this file: taffy_face.py, taffy_catalog.py, taffy_frames.bin,
 plus the existing display modules (oled_composer.py, pin_config.py, vendor/).
 
-Shell commands, one per line: 笑 生气 哭 委屈 惊讶 喜欢 晕 眨眼 害羞 平静 好 敬礼 嘘
+Shell commands, one per line: 笑 生气 哭 委屈 惊讶 喜欢 晕 眨眼 害羞 平静 好 敬礼 嘘 待机
 English names work too. Send 循环 to resume the automatic tour.
 """
 import select
@@ -11,10 +11,8 @@ import sys
 import time
 
 from oled_composer import create_display
-from taffy_catalog import EXPRESSIONS
+from taffy_catalog import EXPRESSIONS, tour_hold_ms
 from taffy_face import TaffyFace
-
-HOLD_MS = 2800
 
 ALIASES = {}
 for _expr, _label, _count, _interval, _loop in EXPRESSIONS:
@@ -62,6 +60,7 @@ def main():
     display = create_display()
     face = TaffyFace()
     order = [item[0] for item in EXPRESSIONS]
+    dwell = {name: tour_hold_ms(name) for name in order}
     index = 0
     manual = False
     started = time.ticks_ms()
@@ -98,7 +97,7 @@ def main():
             elif len(buf) < 240:
                 buf.extend(ch)
         now = time.ticks_ms()
-        if not manual and time.ticks_diff(now, started) >= HOLD_MS:
+        if not manual and time.ticks_diff(now, started) >= dwell[face.name]:
             index = (index + 1) % len(order)
             face.set(order[index])
             started = now

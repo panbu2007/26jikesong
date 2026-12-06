@@ -1,4 +1,4 @@
-"""Register the four drawn poses of each expression and rasterize them at OLED size."""
+"""Build the OLED frames from the expression drawings and the native standby sprite."""
 
 import json
 import sys
@@ -301,13 +301,35 @@ def render(name, registration):
             yield from breakdowns(i, (i + 1) % 4, BREAKDOWNS[i])
 
 
+def breathing_frames():
+    with Image.open(KEYPOSES / "standby.png") as source:
+        if source.size != (WIDTH, HEIGHT) or source.mode != "1":
+            raise ValueError("standby.png must be a 128×64 one-bit drawing")
+        pixels = np.array(source)
+
+    # Keep the face and collar rigid. Only the short gaps at the neck and hem flex.
+    chin, collar_top, collar_bottom, hem = 49, 53, 57, 60
+    anchors = (0, chin, collar_top, collar_bottom, hem, HEIGHT - 1)
+    rows = np.arange(HEIGHT)
+    # The shoulders rise just before the head and settle first on the exhale.
+    for head, shoulders in ((0, 0), (0, -1), (-1, -1), (-1, 0), (0, 0), (0, 1), (1, 1), (1, 0)):
+        moved = (head, chin + head, collar_top + shoulders, collar_bottom + shoulders, hem, HEIGHT - 1)
+        source_rows = np.rint(np.interp(rows, moved, anchors)).astype(int)
+        yield Image.fromarray(pixels[source_rows])
+
+
 def redraw(names=None):
     registrations = json.loads((KEYPOSES / "registration.json").read_text(encoding="utf-8"))
+    if names is None:
+        names = catalog.FRAME_TIMES
     with TemporaryDirectory(dir=ART) as staging:
         stage = Path(staging)
-        for name in registrations if names is None else names:
+        for name in names:
+            images = list(breathing_frames() if name == "standby" else render(name, registrations[name]))
+            if len(images) != len(catalog.FRAME_TIMES[name]):
+                raise ValueError(f"{name} drawing count does not match its frame timings")
             (stage / name).mkdir()
-            for index, image in enumerate(render(name, registrations[name])):
+            for index, image in enumerate(images):
                 image.save(stage / name / f"{index:02}.png")
         for clip in stage.iterdir():
             dest = ART / "frames" / clip.name

@@ -7,7 +7,6 @@ WIDTH = 128
 HEIGHT = 64
 FRAME_BYTES = WIDTH * HEIGHT // 8
 
-# Each group of four frames begins with one of the four drawings.
 # Per-frame exposure in milliseconds, also written to the native-size GIFs.
 _CLIPS = (
     ("idle", "平静", (210, 110, 100, 100, 140, 80, 80, 90, 190, 100, 90, 90, 160, 100, 90, 90)),
@@ -23,6 +22,7 @@ _CLIPS = (
     ("ok", "好", (180, 90, 80, 70, 130, 90, 70, 70, 110, 70, 70, 70, 100, 60, 60, 60)),
     ("salute", "敬礼", (210, 90, 80, 70, 120, 80, 70, 70, 120, 80, 70, 70, 100, 60, 50, 50)),
     ("shush", "嘘", (210, 100, 90, 80, 170, 100, 80, 80, 120, 90, 80, 80, 110, 70, 60, 60)),
+    ("standby", "待机", (380, 220, 560, 220, 400, 300, 520, 200)),
 )
 
 FRAME_TIMES = {name: times for name, label, times in _CLIPS}
@@ -31,8 +31,14 @@ EXPRESSIONS = tuple((name, label, len(times), times[0], True) for name, label, t
 
 
 def key_order(name):
+    if name == "standby":
+        return (0,)
     # Open-eyed rest on startup, immediately recognizable accent for a reaction cue.
     return (0, 1, 2, 3) if name == "idle" else (2, 3, 0, 1)
+
+
+def tour_hold_ms(name):
+    return max(2800, sum(FRAME_TIMES[name]))
 
 
 def frame_count():

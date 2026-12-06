@@ -1,7 +1,7 @@
 """Pack the editable native PNGs into the ESP32 blob and matching GIF previews.
 
 Run as-is to keep hand edits. Pass --redraw to recreate the PNGs from the
-registered pose sheets first. Both work offline.
+pose sheets and the native standby sprite first. Both work offline.
 """
 
 import argparse
@@ -178,7 +178,7 @@ def update_gallery(path):
     items = []
     for i, (name, title, _, _, _) in enumerate(catalog.EXPRESSIONS):
         buttons.append(f'<button type="button" data-i="{i}">{escape(title)}</button>')
-        info = {"name": name, "label": title, "file": name + ".gif"}
+        info = {"name": name, "label": title, "file": name + ".gif", "holdMs": catalog.tour_hold_ms(name)}
         items.append("  " + json.dumps(info, ensure_ascii=False))
     for begin, end, content in (
         ("<!-- buttons -->", "<!-- /buttons -->", "\n".join(buttons)),
@@ -190,20 +190,20 @@ def update_gallery(path):
     path.write_text(html, encoding="utf-8")
 
 
+def animation_gif(path, images, times):
+    images[0].save(
+        path, save_all=True, append_images=images[1:], duration=list(times), loop=0, disposal=1, optimize=False
+    )
+
+
 def save_previews(stage, frames):
     for name, images in frames.items():
-        images[0].save(
-            stage / (name + ".gif"),
-            save_all=True,
-            append_images=images[1:],
-            duration=list(catalog.FRAME_TIMES[name]),
-            loop=0,
-            disposal=1,
-            optimize=False,
-        )
+        animation_gif(stage / (name + ".gif"), images, catalog.FRAME_TIMES[name])
+    large = [im.resize((SIZE[0] * 4, SIZE[1] * 4), Image.Resampling.NEAREST) for im in frames["standby"]]
+    animation_gif(stage / "standby-4x.gif", large, catalog.FRAME_TIMES["standby"])
     poses = [(name, images[0], "") for name, images in frames.items()]
     contact_sheet(stage / "poses.png", poses, 4)
-    contact_sheet(stage / "old-new-qa.png", [cell for cell in poses if cell[0] not in GESTURES], 4)
+    contact_sheet(stage / "old-new-qa.png", [cell for cell in poses if cell[0] not in (*GESTURES, "standby")], 4)
     motion = []
     for name in ("smile", "cry", "idle", "wink"):
         order = catalog.key_order(name)
